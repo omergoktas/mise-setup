@@ -5,7 +5,7 @@
 
 # Installs mise on macOS or Linux and makes the shell load it.
 #
-#   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
 #
 # It downloads mise's plain binary from the release on GitHub, checks it
 # against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise.
@@ -37,7 +37,7 @@ get_os() {
   elif [ "$os" = Linux ]; then
     echo "linux"
   else
-    fail "unsupported system: $os (this script is for macOS and Linux; use install.ps1 on Windows)"
+    fail "unsupported system: $os (this script is for macOS and Linux; use setup.ps1 on Windows)"
   fi
 }
 

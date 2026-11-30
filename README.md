@@ -7,13 +7,13 @@ Two scripts that install [mise](https://mise.jdx.dev) on a new machine and make 
 On macOS and Linux, in a terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
 ```
 
 On Windows, in Windows PowerShell 5.1 or PowerShell 7:
 
 ```powershell
-irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex
 ```
 
 Each script is safe to run again: it installs nothing that is already there and adds no line twice. Open a new terminal afterwards.
@@ -21,7 +21,7 @@ Each script is safe to run again: it installs nothing that is already there and 
 CI runs the same script from `main`, with mise's version pinned and, in a container, mise put where every step finds it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.sh | MISE_VERSION=2026.11.10 MISE_INSTALL_PATH=/usr/local/bin/mise sh
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | MISE_VERSION=2026.11.10 MISE_INSTALL_PATH=/usr/local/bin/mise sh
 ```
 
 ## Variables
@@ -35,8 +35,8 @@ Both scripts read two environment variables:
 
 The scripts download mise from its release on GitHub and check the download against the release's `SHASUMS256.txt`. They stop when the checksum does not match, and on a system or processor that mise has no program for.
 
-- `install.sh` downloads mise's plain program for macOS or Linux, on AMD64 or ARM64, for glibc or musl. It needs only `curl`, `sha256sum` or `shasum`, `grep`, `sed` and the basic commands every system has, so it also runs in a bare Rocky Linux container. It needs no `tar`, `gzip` or `zstd`.
-- `install.ps1` downloads mise's zip file for Windows, unpacks it with PowerShell's `Expand-Archive`, and puts `mise.exe` and `mise-shim.exe` side by side, since mise makes its shims from `mise-shim.exe`.
+- `setup.sh` downloads mise's plain program for macOS or Linux, on AMD64 or ARM64, for glibc or musl. It needs only `curl`, `sha256sum` or `shasum`, `grep`, `sed` and the basic commands every system has, so it also runs in a bare Rocky Linux container. It needs no `tar`, `gzip` or `zstd`.
+- `setup.ps1` downloads mise's zip file for Windows, unpacks it with PowerShell's `Expand-Archive`, and puts `mise.exe` and `mise-shim.exe` side by side, since mise makes its shims from `mise-shim.exe`.
 
 ## What the scripts write
 
