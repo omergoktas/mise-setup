@@ -24,7 +24,7 @@ Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in pla
 
 - `MISE_VERSION`: the mise release to install. The newest one by default.
 - `MISE_INSTALL_PATH`: where mise goes. `~/.local/bin/mise` by default.
-- `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, such as `omergoktas/Yastik`, or `omergoktas/Yastik@<branch or commit>`.
+- `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, written `owner/name`, or `owner/name@<branch or commit>`.
 - `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
 
 A CI job, for example, installs a fixed mise and downloads the commit it builds:
