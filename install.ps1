@@ -1,0 +1,277 @@
+# mise-setup, https://github.com/omergoktas/mise-setup
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Ömer Göktaş
+# The parts marked "From mise's installer" are adapted from https://mise.run/powershell, Copyright (c) 2025 Jeff Dickey.
+
+# Installs mise on Windows and makes PowerShell and niubash load it, in
+# Windows PowerShell 5.1 and PowerShell 7.
+#
+#   irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.ps1 | iex
+#
+# It sets MISE_DATA_DIR and MISE_CACHE_DIR in the user environment, downloads
+# mise's release zip from GitHub, checks it against that release's
+# SHASUMS256.txt, puts mise.exe and mise-shim.exe in ~\.local\bin, puts that
+# folder and mise's shims folder first on the user Path, adds mise's
+# activation to the PowerShell profile and to niubash's ~\.niubashrc, and lets
+# the current user run their own scripts. Running it again changes nothing
+# that is already in place.
+#
+# Environment variables:
+#   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
+#                      instead of the newest one
+#   MISE_INSTALL_PATH  path of mise.exe (default: ~\.local\bin\mise.exe)
+
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  Set-StrictMode -Version 3.0
+
+  $homeDir = $HOME
+  $profilePath = $PROFILE
+  $userEnvKey = 'HKCU:\Environment'
+
+  function Say([string] $Message) { Write-Host "mise-setup: $Message" }
+  function Fail([string] $Message) { throw "mise-setup: error: $Message" }
+
+  # From mise's installer: Windows PowerShell 5.1 uses TLS 1.0 and 1.1 by default on older systems.
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  } catch { }
+
+  if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
+    Fail 'this script is for Windows; use install.sh on macOS and Linux'
+  }
+
+  # From mise's installer: Get-Arch.
+  function Get-Arch {
+    $arch = $null
+    try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
+    if (-not $arch) {
+      $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    }
+    switch -Regex ($arch) {
+      '^(X64|AMD64)$' { return 'x64' }
+      '^ARM64$' { return 'arm64' }
+      default { Fail "unsupported architecture: $arch (mise publishes no Windows program for it)" }
+    }
+  }
+
+  # From mise's installer: Get-Text.
+  function Get-Text([string] $Url) {
+    $content = (Invoke-WebRequest -UseBasicParsing -Uri $Url).Content
+    # GitHub serves release files as binary data, which comes back as bytes.
+    if ($content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($content) }
+    return [string]$content
+  }
+
+  # Returns the version to install: MISE_VERSION without its leading "v", or
+  # else the newest release, read from where GitHub's "latest" page redirects.
+  # mise's own installer reads the newest release from mise.jdx.dev's index
+  # and skips releases younger than a day; this script takes GitHub's newest.
+  function Resolve-Version {
+    if ($env:MISE_VERSION) {
+      $version = $env:MISE_VERSION.TrimStart('v')
+    } else {
+      try {
+        $response = Invoke-WebRequest -UseBasicParsing -Method Head -Uri 'https://github.com/jdx/mise/releases/latest'
+      } catch { Fail "could not find mise's newest release on GitHub: $_" }
+      # Windows PowerShell 5.1 keeps the address it ended at in ResponseUri,
+      # PowerShell 7 in RequestMessage.
+      $base = $response.BaseResponse
+      $url = if ($base.PSObject.Properties['ResponseUri']) { [string]$base.ResponseUri } else { [string]$base.RequestMessage.RequestUri }
+      $version = ($url -split '/tag/v')[-1]
+    }
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "not a mise version: $version" }
+    return $version
+  }
+
+  # From mise's installer: Get-InstalledVersion.
+  function Get-InstalledVersion([string] $Exe) {
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $null }
+    try {
+      $out = & $Exe version 2>$null | Select-Object -First 1
+      if ($out) { return (([string]$out -split ' ')[0].TrimStart('v')) -replace '-DEBUG$', '' }
+    } catch { }
+    return $null
+  }
+
+  # Sets variable $Name of the user environment, and of this window, to $Value.
+  function Set-UserVariable([string] $Name, [string] $Value) {
+    Set-Item -Path "env:$Name" -Value $Value
+    $key = Get-Item -LiteralPath $userEnvKey
+    if ([string]$key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames') -ceq $Value) {
+      Say "user environment has $Name = $Value"
+      return $false
+    }
+    Set-ItemProperty -LiteralPath $userEnvKey -Name $Name -Type String -Value $Value
+    Say "set $Name = $Value in the user environment"
+    return $true
+  }
+
+  # From mise's installer: Add-ToUserPath. Puts $Dirs at the front of the
+  # user Path, leaving out the ones it holds already, and writes the registry
+  # itself, so %VARIABLES% already in Path stay as they are.
+  function Add-ToUserPath([string[]] $Dirs) {
+    $key = Get-Item -LiteralPath $userEnvKey
+    $raw = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $parts = @($raw -split ';' | Where-Object { $_ })
+    $norm = @($parts | ForEach-Object { $_.TrimEnd('\') })
+    $added = @($Dirs | Where-Object { $norm -notcontains $_.TrimEnd('\') })
+    # Update this window first, so mise works in it at once.
+    foreach ($d in $Dirs) { if (($env:Path -split ';') -notcontains $d) { $env:Path = "$d;$env:Path" } }
+    if ($added.Count -eq 0) {
+      Say "user Path has $($Dirs -join ' and ')"
+      return $false
+    }
+    Set-ItemProperty -LiteralPath $userEnvKey -Name Path -Type ExpandString -Value (($added + $parts) -join ';')
+    foreach ($d in $added) { Say "added to the user Path: $d" }
+    return $true
+  }
+
+  # From mise's installer: tells running programs that the user environment
+  # changed, so programs started afterwards get it without a new sign-in.
+  function Send-EnvironmentChange {
+    try {
+      if (-not ('MiseSetup.Native' -as [type])) {
+        Add-Type -Namespace MiseSetup -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+      }
+      $result = [UIntPtr]::Zero
+      [void][MiseSetup.Native]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+    } catch { }
+  }
+
+  # Adapted from mise's installer: downloads the release zip, checks it, and
+  # copies mise.exe to $InstallPath with every other program of the zip,
+  # mise-shim.exe, beside it, since mise copies mise-shim.exe from there.
+  function Install-Mise([string] $InstallPath) {
+    $version = Resolve-Version
+    $arch = Get-Arch
+    $installDir = Split-Path -Parent $InstallPath
+
+    $existing = Get-InstalledVersion $InstallPath
+    if ($existing -eq $version) {
+      Say "mise $version is already installed in $InstallPath"
+      return
+    }
+    if ($existing -and -not $env:MISE_VERSION -and $existing -match '^[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$existing -gt [version]$version) {
+      Say "mise $existing in $InstallPath is newer than $version, keeping it"
+      return
+    }
+
+    $asset = "mise-v$version-windows-$arch.zip"
+    $base = "https://github.com/jdx/mise/releases/download/v$version"
+    $work = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+      $sums = $null
+      try { $sums = Get-Text "$base/SHASUMS256.txt" } catch { Fail "could not download the checksums of mise ${version}: $_" }
+      $expected = $null
+      foreach ($line in ($sums -split "`r?`n")) {
+        $f = $line.Trim() -split '\s+'
+        if ($f.Count -eq 2 -and $f[0] -match '^[0-9a-fA-F]{64}$') {
+          $name = $f[1].TrimStart('*')
+          if ($name -eq $asset -or $name -eq "./$asset") { $expected = $f[0]; break }
+        }
+      }
+      if (-not $expected) { Fail "mise $version lists no checksum for $asset, refusing to install it unchecked" }
+
+      Say "downloading $asset"
+      $zip = Join-Path $work $asset
+      try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $zip } catch { Fail "could not download $base/${asset}: $_" }
+      $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+      if ($actual -ne $expected.ToUpperInvariant()) { Fail "checksum mismatch for ${asset}: expected $($expected.ToUpperInvariant()), got $actual" }
+
+      $extract = Join-Path $work 'x'
+      Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+      $binDir = Join-Path $extract 'mise\bin'
+      if (-not (Test-Path -LiteralPath (Join-Path $binDir 'mise.exe'))) { Fail "$asset holds no mise\bin\mise.exe" }
+
+      New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+      $targets = @{ 'mise.exe' = $InstallPath }
+      foreach ($exe in Get-ChildItem -LiteralPath $binDir -Filter '*.exe') {
+        if ($exe.Name -ne 'mise.exe') { $targets[$exe.Name] = Join-Path $installDir $exe.Name }
+      }
+      foreach ($name in $targets.Keys) {
+        $dest = $targets[$name]
+        $old = $null
+        if (Test-Path -LiteralPath $dest) {
+          # A running program cannot be overwritten but can be renamed. Keep
+          # it until the new one is in place, so a failed copy leaves mise.
+          $old = "$dest.old-$PID"
+          Move-Item -LiteralPath $dest -Destination $old -Force
+        }
+        try {
+          Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination $dest -Force
+        } catch {
+          if ($old) { Move-Item -LiteralPath $old -Destination $dest -Force -ErrorAction SilentlyContinue }
+          throw
+        }
+        if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+      }
+    } finally {
+      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Say "installed mise $version in $InstallPath"
+  }
+
+  # Adds line $Text to file $File unless the file has it already as a whole
+  # line. The line goes in on a line of its own, even when the file lacks a
+  # final newline, and ends with LF alone.
+  function Add-Line([string] $File, [string] $Text) {
+    $shown = $File.Replace($homeDir, '~')
+    if ((Test-Path -LiteralPath $File) -and @(Get-Content -LiteralPath $File) -ccontains $Text) {
+      Say "$shown has: $Text"
+      return
+    }
+    $value = $Text
+    if ((Test-Path -LiteralPath $File) -and (Get-Content -LiteralPath $File -Raw) -match '[^\n]\z') { $value = "`n$value" }
+    Add-Content -NoNewline -LiteralPath $File -Value "$value`n"
+    Say "added to ${shown}: $Text"
+  }
+
+  # The two folder variables, so mise keeps its tools in ~\.local\share\mise
+  # and its cache in ~\.cache\mise, as on macOS and Linux.
+  $changed = Set-UserVariable 'MISE_DATA_DIR' "$homeDir\.local\share\mise"
+  $changed = (Set-UserVariable 'MISE_CACHE_DIR' "$homeDir\.cache\mise") -or $changed
+
+  $installPath = $env:MISE_INSTALL_PATH
+  if (-not $installPath) { $installPath = Join-Path $homeDir '.local\bin\mise.exe' }
+  $installPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installPath)
+  if (Test-Path -LiteralPath $installPath -PathType Container) {
+    Fail "MISE_INSTALL_PATH '$installPath' is a folder; set it to a file path, such as '$(Join-Path $installPath 'mise.exe')'"
+  }
+  Install-Mise $installPath
+
+  # mise's folder and its shims folder first on the user Path, so every
+  # program finds mise and the tools it installs.
+  $changed = (Add-ToUserPath @((Split-Path -Parent $installPath), "$homeDir\.local\share\mise\bin")) -or $changed
+  if ($changed) { Send-EnvironmentChange }
+
+  # Lets PowerShell run the user's own profile, which Windows' default policy refuses.
+  if ((Get-ExecutionPolicy -Scope CurrentUser) -eq 'RemoteSigned') {
+    Say 'execution policy of the current user is RemoteSigned'
+  } else {
+    try {
+      Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+    } catch {
+      # A PowerShell started with -ExecutionPolicy reports an error even
+      # though the setting took effect; only a setting that did not is one.
+      if ((Get-ExecutionPolicy -Scope CurrentUser) -ne 'RemoteSigned') { throw }
+    }
+    Say 'set the execution policy of the current user to RemoteSigned'
+  }
+
+  # PowerShell's activation, in the profile of the PowerShell this runs in,
+  # without the warning Windows PowerShell 5.1 prints for its missing
+  # directory-change hook.
+  if (-not (Test-Path -LiteralPath $profilePath)) { New-Item -ItemType File -Path $profilePath -Force | Out-Null }
+  Add-Line $profilePath '$env:MISE_PWSH_CHPWD_WARNING = 0; (& mise activate pwsh) | Out-String | Invoke-Expression'
+
+  # niubash's activation, for interactive shells alone, in ~\.niubashrc, the
+  # file niubash reads where bash reads ~/.bashrc, and a line in
+  # ~\.bash_profile that loads it in a login niubash.
+  Add-Line "$homeDir\.niubashrc" 'if [[ $- == *i* ]]; then eval "$(mise activate bash)"; fi'
+  Add-Line "$homeDir\.bash_profile" '[ -f ~/.niubashrc ] && . ~/.niubashrc'
+
+  Say 'done; open a new terminal to use mise'
+}
