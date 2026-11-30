@@ -226,9 +226,18 @@
     if (Get-ChildItem -LiteralPath $here -Force | Select-Object -First 1) {
       Fail "$here is not empty; run this in an empty folder to download $repo into it"
     }
-    $url = "https://api.github.com/repos/$repo/tarball"
+    # With a token, GitHub's API, which serves private repositories too;
+    # without one, the website's archive, since the API allows only 60 requests
+    # an hour without a token, counted per address, which a shared network or
+    # a CI runner uses up quickly.
     $version = 'default'
-    if ($ref) { $url = "$url/$ref"; $version = $ref -replace '/', '-' }
+    if ($ref) { $version = $ref -replace '/', '-' }
+    if ($env:GITHUB_TOKEN) {
+      $url = "https://api.github.com/repos/$repo/tarball"
+      if ($ref) { $url = "$url/$ref" }
+    } else {
+      $url = "https://github.com/$repo/archive/$(if ($ref) { $ref } else { 'HEAD' }).tar.gz"
+    }
     $tool = "http:mise-setup-project[url=$url,format=tar.gz]@$version"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
     $saved = @{}
@@ -239,7 +248,7 @@
       $env:MISE_DATA_DIR = "$tmp\data"; $env:MISE_CACHE_DIR = "$tmp\cache"; $env:MISE_STATE_DIR = "$tmp\state"
       if ($ref) { Say "downloading $repo at $ref into $here" } else { Say "downloading $repo into $here" }
       & $Exe install -q $tool
-      if ($LASTEXITCODE -ne 0) { Fail "could not download $repo; for a private repository, set GITHUB_TOKEN" }
+      if ($LASTEXITCODE -ne 0) { Fail "could not download $Spec; for a private repository, set GITHUB_TOKEN" }
       $source = & $Exe where $tool | Select-Object -Last 1
       Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $here -Recurse -Force
     } finally {

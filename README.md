@@ -4,7 +4,7 @@ Installs [mise](https://mise.jdx.dev) on a new machine, sets up the shell to use
 
 ## Use
 
-macOS and Linux:
+macOS, Linux, and Windows in Git Bash:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
@@ -16,7 +16,7 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex
 ```
 
-No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
+On Windows both set the machine up the same way: in Git Bash, `setup.sh` installs mise, then runs `setup.ps1` for Windows' own part. No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
 
 ## Options
 
@@ -25,7 +25,7 @@ Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in pla
 - `MISE_VERSION`: the mise release to install. The newest one by default.
 - `MISE_INSTALL_PATH`: where mise goes. `~/.local/bin/mise` by default.
 - `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, such as `omergoktas/Yastik`, or `omergoktas/Yastik@<branch or commit>`.
-- `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`.
+- `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
 
 A CI job, for example, installs a fixed mise and downloads the commit it builds:
 
