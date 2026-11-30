@@ -18,10 +18,10 @@ irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.ps1 | i
 
 Each script is safe to run again: it installs nothing that is already there and adds no line twice. Open a new terminal afterwards.
 
-CI should name a tag of this repository, such as `v1.0.0`, in place of `main`, so a later change to the scripts cannot change its builds:
+CI runs the same script from `main`, with mise's version pinned and, in a container, mise put where every step finds it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/v1.0.0/install.sh | MISE_VERSION=2026.11.10 MISE_INSTALL_PATH=/usr/local/bin/mise sh
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/install.sh | MISE_VERSION=2026.11.10 MISE_INSTALL_PATH=/usr/local/bin/mise sh
 ```
 
 ## Variables
