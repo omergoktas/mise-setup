@@ -7,7 +7,7 @@
 # Git Bash, it hands the whole job to setup.ps1, with the same environment
 # variables, so the two scripts never set Windows up apart.
 #
-#   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
 #
 # It downloads mise's plain binary from the release on GitHub, checks it
 # against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise.
@@ -333,7 +333,7 @@ setup_windows() {
   fi
   say "running setup.ps1 from https://github.com/omergoktas/mise-setup"
   exec "$powershell" -NoProfile -ExecutionPolicy Bypass -Command \
-    "irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex"
+    "irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex"
 }
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"

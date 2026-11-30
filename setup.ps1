@@ -5,7 +5,7 @@
 # Installs mise on Windows and makes PowerShell and niubash load it, in
 # Windows PowerShell 5.1 and PowerShell 7.
 #
-#   irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex
+#   irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 #
 # It sets MISE_DATA_DIR and MISE_CACHE_DIR in the user environment, downloads
 # mise's release zip from GitHub, checks it against that release's

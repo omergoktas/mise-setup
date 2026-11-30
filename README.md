@@ -7,13 +7,13 @@ Installs [mise](https://mise.jdx.dev) on a new machine, sets up the shell to use
 macOS, Linux, and Windows in Git Bash:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex
+irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
 On Windows, `setup.sh` in Git Bash runs `setup.ps1` with the same options, so both set the machine up the same way. No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
@@ -30,7 +30,7 @@ Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in pla
 A CI job, for example, installs a fixed mise and downloads the commit it builds:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | MISE_VERSION=2026.11.10 MISE_SETUP_PROJECT="$GITHUB_REPOSITORY@$GITHUB_SHA" sh
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | MISE_VERSION=2026.11.10 MISE_SETUP_PROJECT="$GITHUB_REPOSITORY@$GITHUB_SHA" sh
 ```
 
 ## What it does
