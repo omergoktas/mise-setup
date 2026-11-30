@@ -19,6 +19,10 @@
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
 #   MISE_INSTALL_PATH  path of mise.exe (default: ~\.local\bin\mise.exe)
+#   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
+#                      @branch or @commit, to download into the current folder,
+#                      which must be empty, and to run `mise bootstrap` in
+#   GITHUB_TOKEN       a token for a private MISE_SETUP_PROJECT
 
 & {
   $ErrorActionPreference = 'Stop'
@@ -209,6 +213,49 @@
     Say "installed mise $version in $InstallPath"
   }
 
+  # Downloads the project $Spec names, owner/name with an optional @branch or
+  # @commit, into the current folder, which must be empty, and runs
+  # `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
+  # itself, as a tool of its http backend, with GITHUB_TOKEN for a private
+  # repository. It does so in throwaway folders, so nothing of it stays among
+  # mise's tools and a later run downloads it anew.
+  function Get-Project([string] $Exe, [string] $Spec) {
+    $repo, $ref = $Spec -split '@', 2
+    if ($repo -notmatch '^[^/]+/[^/]+$') { Fail "MISE_SETUP_PROJECT must be owner/name, optionally with @branch or @commit: $Spec" }
+    $here = (Get-Location).ProviderPath
+    if (Get-ChildItem -LiteralPath $here -Force | Select-Object -First 1) {
+      Fail "$here is not empty; run this in an empty folder to download $repo into it"
+    }
+    $url = "https://api.github.com/repos/$repo/tarball"
+    $version = 'default'
+    if ($ref) { $url = "$url/$ref"; $version = $ref -replace '/', '-' }
+    $tool = "http:mise-setup-project[url=$url,format=tar.gz]@$version"
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
+    $saved = @{}
+    foreach ($name in 'MISE_DATA_DIR', 'MISE_CACHE_DIR', 'MISE_STATE_DIR') {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    try {
+      $env:MISE_DATA_DIR = "$tmp\data"; $env:MISE_CACHE_DIR = "$tmp\cache"; $env:MISE_STATE_DIR = "$tmp\state"
+      if ($ref) { Say "downloading $repo at $ref into $here" } else { Say "downloading $repo into $here" }
+      & $Exe install -q $tool
+      if ($LASTEXITCODE -ne 0) { Fail "could not download $repo; for a private repository, set GITHUB_TOKEN" }
+      $source = & $Exe where $tool | Select-Object -Last 1
+      Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $here -Recurse -Force
+    } finally {
+      foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+      Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Say "running mise bootstrap in $here"
+    $env:MISE_TRUSTED_CONFIG_PATHS = $here
+    try {
+      & $Exe bootstrap --yes
+      if ($LASTEXITCODE -ne 0) { Fail "mise bootstrap failed in $here" }
+    } finally {
+      Remove-Item Env:MISE_TRUSTED_CONFIG_PATHS -ErrorAction SilentlyContinue
+    }
+  }
+
   # Adds line $Text to file $File unless the file has it already as a whole
   # line. The line goes in on a line of its own, even when the file lacks a
   # final newline, and ends with LF alone.
@@ -267,6 +314,8 @@
   # ~\.bash_profile that loads it in a login niubash.
   Add-Line "$homeDir\.niubashrc" 'if [[ $- == *i* ]]; then eval "$(mise activate bash)"; fi'
   Add-Line "$homeDir\.bash_profile" '[ -f ~/.niubashrc ] && . ~/.niubashrc'
+
+  if ($env:MISE_SETUP_PROJECT) { Get-Project $installPath $env:MISE_SETUP_PROJECT }
 
   Say 'done; open a new terminal to use mise'
 }

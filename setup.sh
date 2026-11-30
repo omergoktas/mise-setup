@@ -18,6 +18,10 @@
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
 #   MISE_INSTALL_PATH  path of the mise program (default: ~/.local/bin/mise)
+#   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
+#                      @branch or @commit, to download into the current folder,
+#                      which must be empty, and to run `mise bootstrap` in
+#   GITHUB_TOKEN       a token for a private MISE_SETUP_PROJECT
 
 set -eu
 
@@ -269,6 +273,33 @@ setup_bash() {
   fi
 }
 
+# Downloads the project MISE_SETUP_PROJECT names, owner/name with an optional
+# @branch or @commit, into the current folder, which must be empty, and runs
+# `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
+# itself, as a tool of its http backend, with GITHUB_TOKEN for a private
+# repository, so no git or tar is needed. It does so in throwaway folders, so
+# nothing of it stays among mise's tools and a later run downloads it anew.
+fetch_project() {
+  repo="${MISE_SETUP_PROJECT%%@*}"
+  ref=""
+  case "$MISE_SETUP_PROJECT" in *@*) ref="${MISE_SETUP_PROJECT#*@}" ;; esac
+  case "$repo" in
+    */*) ;;
+    *) fail "MISE_SETUP_PROJECT must be owner/name, optionally with @branch or @commit: $MISE_SETUP_PROJECT" ;;
+  esac
+  [ -z "$(ls -A .)" ] || fail "$(pwd) is not empty; run this in an empty folder to download $repo into it"
+  url="https://api.github.com/repos/$repo/tarball${ref:+/$ref}"
+  tool="http:mise-setup-project[url=$url,format=tar.gz]@$(printf '%s' "${ref:-default}" | tr '/' '-')"
+  tmp="$(mktemp -d)"
+  say "downloading $repo${ref:+ at $ref} into $(pwd)"
+  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" "$install_path" install -q "$tool" ||
+    fail "could not download $repo; for a private repository, set GITHUB_TOKEN"
+  cp -R "$(MISE_DATA_DIR="$tmp/data" "$install_path" where "$tool")/." .
+  rm -rf "$tmp"
+  say "running mise bootstrap in $(pwd)"
+  MISE_TRUSTED_CONFIG_PATHS="$(pwd)" "$install_path" bootstrap --yes
+}
+
 [ -n "${HOME:-}" ] || fail "HOME is not set"
 install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}"
 install_mise
@@ -279,4 +310,5 @@ elif [ "$(get_os)" = macos ]; then
 else
   setup_bash
 fi
+[ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
 say "done; open a new terminal to use mise"
