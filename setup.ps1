@@ -238,6 +238,28 @@
     Say "installed mise $version in $InstallPath"
   }
 
+  # Copies folder $From's contents into folder $To. A symbolic link in it,
+  # which mise unpacks from the archive as a link Copy-Item cannot read when it
+  # names a folder, becomes a text file that holds the link's target, as Git
+  # for Windows checks a link out unless symbolic links are turned on, which
+  # needs no administrator rights.
+  function Copy-Tree([string] $From, [string] $To) {
+    foreach ($item in Get-ChildItem -LiteralPath $From -Force) {
+      $dest = Join-Path $To $item.Name
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $target = @($item.Target) -join ''
+        if (-not $target -and $item.PSObject.Properties['LinkTarget']) { $target = [string]$item.LinkTarget }
+        if (-not $target) { Fail "could not read the target of the link $($item.FullName)" }
+        [IO.File]::WriteAllText($dest, $target)
+      } elseif ($item.PSIsContainer) {
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        Copy-Tree $item.FullName $dest
+      } else {
+        Copy-Item -LiteralPath $item.FullName -Destination $dest -Force
+      }
+    }
+  }
+
   # Downloads the project $Spec names, owner/name with an optional @branch or
   # @commit, into the current folder, which must be empty, and runs
   # `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
@@ -275,7 +297,7 @@
       & $Exe install -q $tool
       if ($LASTEXITCODE -ne 0) { Fail "could not download $Spec; for a private repository, set GITHUB_TOKEN" }
       $source = & $Exe where $tool | Select-Object -Last 1
-      Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $here -Recurse -Force
+      Copy-Tree $source $here
     } finally {
       foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
