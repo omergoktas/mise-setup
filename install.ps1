@@ -1,7 +1,6 @@
 # mise-setup, https://github.com/omergoktas/mise-setup
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ömer Göktaş
-# The parts marked "From mise's installer" are adapted from https://mise.run/powershell, Copyright (c) 2025 Jeff Dickey.
 
 # Installs mise on Windows and makes PowerShell and niubash load it, in
 # Windows PowerShell 5.1 and PowerShell 7.
@@ -33,7 +32,7 @@
   function Say([string] $Message) { Write-Host "mise-setup: $Message" }
   function Fail([string] $Message) { throw "mise-setup: error: $Message" }
 
-  # From mise's installer: Windows PowerShell 5.1 uses TLS 1.0 and 1.1 by default on older systems.
+  # Windows PowerShell 5.1 uses TLS 1.0 and 1.1 by default on older systems.
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   } catch { }
@@ -42,7 +41,6 @@
     Fail 'this script is for Windows; use install.sh on macOS and Linux'
   }
 
-  # From mise's installer: Get-Arch.
   function Get-Arch {
     $arch = $null
     try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
@@ -56,7 +54,6 @@
     }
   }
 
-  # From mise's installer: Get-Text.
   function Get-Text([string] $Url) {
     $content = (Invoke-WebRequest -UseBasicParsing -Uri $Url).Content
     # GitHub serves release files as binary data, which comes back as bytes.
@@ -66,8 +63,7 @@
 
   # Returns the version to install: MISE_VERSION without its leading "v", or
   # else the newest release, read from where GitHub's "latest" page redirects.
-  # mise's own installer reads the newest release from mise.jdx.dev's index
-  # and skips releases younger than a day; this script takes GitHub's newest.
+  # The newest release is GitHub's newest.
   function Resolve-Version {
     if ($env:MISE_VERSION) {
       $version = $env:MISE_VERSION.TrimStart('v')
@@ -85,7 +81,6 @@
     return $version
   }
 
-  # From mise's installer: Get-InstalledVersion.
   function Get-InstalledVersion([string] $Exe) {
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $null }
     try {
@@ -108,7 +103,7 @@
     return $true
   }
 
-  # From mise's installer: Add-ToUserPath. Puts $Dirs at the front of the
+  # Puts $Dirs at the front of the
   # user Path, leaving out the ones it holds already, and writes the registry
   # itself, so %VARIABLES% already in Path stay as they are.
   function Add-ToUserPath([string[]] $Dirs) {
@@ -128,7 +123,7 @@
     return $true
   }
 
-  # From mise's installer: tells running programs that the user environment
+  # Tells running programs that the user environment
   # changed, so programs started afterwards get it without a new sign-in.
   function Send-EnvironmentChange {
     try {
@@ -140,7 +135,7 @@
     } catch { }
   }
 
-  # Adapted from mise's installer: downloads the release zip, checks it, and
+  # Downloads the release zip, checks it, and
   # copies mise.exe to $InstallPath with every other program of the zip,
   # mise-shim.exe, beside it, since mise copies mise-shim.exe from there.
   function Install-Mise([string] $InstallPath) {

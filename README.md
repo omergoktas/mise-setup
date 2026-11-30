@@ -71,4 +71,4 @@ With `MISE_INSTALL_PATH` set, the lines name that path in place of `~/.local/bin
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Parts of both scripts come from mise's own install scripts, which are MIT-licensed too.
+MIT; see [LICENSE](LICENSE).

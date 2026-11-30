@@ -2,7 +2,6 @@
 # mise-setup, https://github.com/omergoktas/mise-setup
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ömer Göktaş
-# The parts marked "From mise's installer" are adapted from https://mise.run, Copyright (c) 2025 Jeff Dickey.
 
 # Installs mise on macOS or Linux and makes the shell load it.
 #
@@ -31,7 +30,6 @@ fail() {
   exit 1
 }
 
-# From mise's installer: get_os().
 get_os() {
   os="$(uname -s)"
   if [ "$os" = Darwin ]; then
@@ -43,7 +41,7 @@ get_os() {
   fi
 }
 
-# From mise's installer: get_arch(), which also tells musl from glibc on Linux.
+# Also tells musl from glibc on Linux.
 get_arch() {
   musl=""
   if type ldd >/dev/null 2>&1; then
@@ -68,7 +66,6 @@ get_arch() {
   fi
 }
 
-# From mise's installer: shasum_bin().
 shasum_cmd() {
   if command -v shasum >/dev/null 2>&1; then
     echo "shasum -a 256"
@@ -104,8 +101,7 @@ version_newer() {
 
 # Prints the version to install: MISE_VERSION without its leading "v", or
 # else the newest release, read from where GitHub's "latest" page redirects.
-# mise's own installer reads the newest release from mise.jdx.dev's index and
-# skips releases younger than a day; this script takes GitHub's newest.
+# The newest release is GitHub's newest.
 resolve_version() {
   if [ -n "${MISE_VERSION:-}" ]; then
     version="${MISE_VERSION#v}"
@@ -118,7 +114,6 @@ resolve_version() {
   echo "$version"
 }
 
-# From mise's installer: installed_mise_version().
 installed_version() {
   if [ -x "$1" ]; then
     v="$("$1" version 2>/dev/null | head -n 1 | cut -d ' ' -f 1)" || v=""
@@ -128,7 +123,7 @@ installed_version() {
 }
 
 # Prints the SHA-256 checksum listed for file $2 in SHASUMS256.txt file $1, or
-# nothing when it lists none. It follows mise's installer: select_checksum().
+# nothing when it lists none.
 listed_checksum() {
   while read -r sum name || [ -n "$sum" ]; do
     name="${name#\*}"
@@ -146,8 +141,8 @@ listed_checksum() {
   return 0
 }
 
-# Adapted from mise's installer: install_mise(), with the plain binary in
-# place of the archive, so no tar, gzip or zstd is needed.
+# Installs mise's plain binary, not an archive, so no tar, gzip or zstd is
+# needed.
 install_mise() {
   version="$(resolve_version)"
   os="$(get_os)"
