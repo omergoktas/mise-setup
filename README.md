@@ -27,11 +27,24 @@ Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in pla
 - `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, written `owner/name`, or `owner/name@<branch or commit>`.
 - `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
 
-A CI job, for example, installs a fixed mise and downloads the commit it builds:
+A GitHub Actions workflow, for example, installs a fixed mise and downloads the commit it builds, with the same command as a computer:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | MISE_VERSION=2026.11.10 MISE_SETUP_PROJECT="$GITHUB_REPOSITORY@$GITHUB_SHA" sh
+```yaml
+env:
+  MISE_VERSION: '2026.11.10'
+  MISE_SETUP_PROJECT: ${{ github.repository }}@${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: mise run build
 ```
+
+The job's later steps then find mise on their own.
 
 ## What it does
 
@@ -41,7 +54,8 @@ curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.
    - macOS: `~/.zshenv`, `~/.zprofile` and `~/.zshrc`.
    - Linux: `~/.bashrc`, for interactive shells, and the profile file a login bash reads.
    - Windows: the user `Path`, the PowerShell profile, and niubash's `~\.niubashrc` and `~\.bash_profile`.
-4. With `MISE_SETUP_PROJECT`, downloads the project with mise itself, so no git is needed, and runs `mise bootstrap` in it.
+4. In a GitHub Actions job, also puts the same folders and variables into the files GitHub reads between steps, `GITHUB_PATH` and `GITHUB_ENV`, so the job's later steps find mise. Nowhere else.
+5. With `MISE_SETUP_PROJECT`, downloads the project with mise itself, so no git is needed, and runs `mise bootstrap` in it.
 
 ## License
 

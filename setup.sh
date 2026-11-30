@@ -275,6 +275,29 @@ setup_bash() {
   fi
 }
 
+# GitHub Actions starts each step of a job anew and reads no shell's startup
+# files, but between steps it reads two files that GITHUB_PATH and GITHUB_ENV
+# name: each line of the first goes in front of PATH, and each NAME=value line
+# of the second into the environment. So in a GitHub Actions job the folders
+# that mise's shims line puts on PATH, and the two folder variables, also go
+# there, for the job's later steps. Anywhere else this does nothing.
+setup_github_actions() {
+  [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+  if [ -n "${GITHUB_PATH:-}" ]; then
+    # mise's own folder always, since mise's shims line leaves it out where
+    # PATH has it already, as on GitHub's macOS runners, and then the rest of
+    # what that line adds. GitHub puts the last line first.
+    add_line "$GITHUB_PATH" "$(dirname "$install_path")"
+    MISE_DATA_DIR="$HOME/.local/share/mise" "$install_path" activate bash --shims |
+      sed -n 's/^export PATH="\(.*\):\$PATH"$/\1/p' |
+      while IFS= read -r dir; do add_line "$GITHUB_PATH" "$dir"; done
+  fi
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    add_line "$GITHUB_ENV" "MISE_DATA_DIR=$HOME/.local/share/mise"
+    add_line "$GITHUB_ENV" "MISE_CACHE_DIR=$HOME/.cache/mise"
+  fi
+}
+
 # Downloads the project MISE_SETUP_PROJECT names, owner/name with an optional
 # @branch or @commit, into the current folder, which must be empty, and runs
 # `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
@@ -347,5 +370,6 @@ elif [ "$(get_os)" = macos ]; then
 else
   setup_bash
 fi
+setup_github_actions
 [ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
 say "done; open a new terminal to use mise"

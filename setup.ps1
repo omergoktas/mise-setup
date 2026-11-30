@@ -320,7 +320,8 @@
 
   # mise's folder and its shims folder first on the user Path, so every
   # program finds mise and the tools it installs.
-  $changed = (Add-ToUserPath @((Split-Path -Parent $installPath), "$homeDir\.local\share\mise\bin")) -or $changed
+  $pathDirs = @((Split-Path -Parent $installPath), "$homeDir\.local\share\mise\bin")
+  $changed = (Add-ToUserPath $pathDirs) -or $changed
   if ($changed) { Send-EnvironmentChange }
 
   # Lets PowerShell run the user's own profile, which Windows' default policy refuses.
@@ -348,6 +349,21 @@
   # ~\.bash_profile that loads it in a login niubash.
   Add-Line "$homeDir\.niubashrc" 'if [[ $- == *i* ]]; then eval "$(mise activate bash)"; fi'
   Add-Line "$homeDir\.bash_profile" '[ -f ~/.niubashrc ] && . ~/.niubashrc'
+
+  # GitHub Actions starts each step of a job anew and reads neither the user's
+  # environment nor a profile, but between steps it reads two files that
+  # GITHUB_PATH and GITHUB_ENV name: each line of the first goes in front of
+  # PATH, and each NAME=value line of the second into the environment. So in a
+  # GitHub Actions job the same folders and variables also go there, for the
+  # job's later steps, bash and PowerShell alike. Anywhere else this does
+  # nothing.
+  if ($env:GITHUB_ACTIONS -eq 'true') {
+    if ($env:GITHUB_PATH) { foreach ($d in $pathDirs) { Add-Line $env:GITHUB_PATH $d } }
+    if ($env:GITHUB_ENV) {
+      Add-Line $env:GITHUB_ENV "MISE_DATA_DIR=$homeDir\.local\share\mise"
+      Add-Line $env:GITHUB_ENV "MISE_CACHE_DIR=$homeDir\.cache\mise"
+    }
+  }
 
   if ($env:MISE_SETUP_PROJECT) { Get-Project $installPath $env:MISE_SETUP_PROJECT }
 
