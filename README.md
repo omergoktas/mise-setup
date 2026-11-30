@@ -16,7 +16,7 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex
 ```
 
-On Windows both set the machine up the same way: in Git Bash, `setup.sh` installs mise, then runs `setup.ps1` for Windows' own part. No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
+On Windows, `setup.sh` in Git Bash runs `setup.ps1` with the same options, so both set the machine up the same way. No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
 
 ## Options
 

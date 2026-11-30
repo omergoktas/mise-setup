@@ -3,10 +3,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ömer Göktaş
 
-# Installs mise on macOS, Linux or Windows, in Git Bash there, and makes the
-# shell load it. On Windows it then runs setup.ps1 for Windows' own part, the
-# user environment, Path and profiles, so it sets a machine up as setup.ps1
-# alone does.
+# Installs mise on macOS and Linux and makes the shell load it. On Windows, in
+# Git Bash, it hands the whole job to setup.ps1, with the same environment
+# variables, so the two scripts never set Windows up apart.
 #
 #   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.sh | sh
 #
@@ -21,7 +20,7 @@
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
 #   MISE_INSTALL_PATH  path of the mise program (default: ~/.local/bin/mise,
-#                      ~/.local/bin/mise.exe on Windows)
+#                      and setup.ps1's ~\.local\bin\mise.exe on Windows)
 #   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
 #                      @branch or @commit, to download into the current folder,
 #                      which must be empty, and to run `mise bootstrap` in
@@ -48,45 +47,8 @@ get_os() {
   esac
 }
 
-# Windows' processor, x64 or arm64. Git Bash may run emulated on an ARM64
-# Windows, where `uname -m` says x86_64 and PROCESSOR_ARCHITECTURE says AMD64,
-# as on GitHub's windows-11-arm runner, so the system's own name, such as
-# MINGW64_NT-10.0-26200-ARM64, and the processor's identifier, such as
-# "ARMv8 (64-bit) Family 8", decide first.
-get_windows_arch() {
-  case "$(uname -s) ${PROCESSOR_IDENTIFIER:-} ${PROCESSOR_ARCHITEW6432:-} ${PROCESSOR_ARCHITECTURE:-} $(uname -m)" in
-  *ARM64* | *ARMv8* | *aarch64* | *arm64*) echo "arm64" ;;
-  *AMD64* | *Intel64* | *EM64T* | *x86_64*) echo "x64" ;;
-  *) fail "unsupported Windows processor: ${PROCESSOR_IDENTIFIER:-unknown} (mise publishes no program for it)" ;;
-  esac
-}
-
-# A path as Windows programs, mise.exe among them, take it, C:/Users/me, on
-# Windows, where Git Bash writes /c/Users/me; the path itself elsewhere.
-native_path() {
-  if [ "$(get_os)" = windows ]; then
-    cygpath -m "$1"
-  else
-    printf '%s\n' "$1"
-  fi
-}
-
-# A path that mise.exe printed, C:\Users\me, as Git Bash's own commands take
-# it, on Windows; the path itself elsewhere.
-shell_path() {
-  if [ "$(get_os)" = windows ]; then
-    cygpath -u "$1"
-  else
-    printf '%s\n' "$1"
-  fi
-}
-
 # Also tells musl from glibc on Linux.
 get_arch() {
-  if [ "$(get_os)" = windows ]; then
-    get_windows_arch
-    return
-  fi
   musl=""
   if type ldd >/dev/null 2>&1; then
     if [ "${MISE_INSTALL_MUSL-}" = "1" ] || [ "${MISE_INSTALL_MUSL-}" = "true" ]; then
@@ -206,10 +168,7 @@ install_mise() {
     return 0
   fi
 
-  # Windows has no plain program file with mise-shim.exe beside it, so there
-  # it is the release's zip.
   asset="mise-v${version}-${os}-${arch}"
-  [ "$os" != windows ] || asset="$asset.zip"
   base="https://github.com/jdx/mise/releases/download/v${version}"
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
@@ -226,51 +185,11 @@ install_mise() {
   [ "$actual" = "$expected" ] || fail "checksum mismatch for $asset: expected $expected, got $actual"
 
   mkdir -p "$(dirname "$install_path")"
-  if [ "$os" = windows ]; then
-    install_windows_programs "$work"
-  else
-    chmod 755 "$work/download"
-    mv -f "$work/download" "$install_path"
-  fi
+  chmod 755 "$work/download"
+  mv -f "$work/download" "$install_path"
   rm -rf "$work"
   trap - EXIT
   say "installed mise $version in $install_path"
-}
-
-# Unpacks the Windows zip in folder $1 and puts mise.exe at install_path with
-# the zip's other programs, mise-shim.exe, beside it, since mise copies
-# mise-shim.exe from there to make its shims. Windows' own tar.exe unpacks
-# zips, from Windows 10 1803 on; unzip serves a Windows without it.
-install_windows_programs() {
-  tar_exe="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
-  mkdir -p "$1/x"
-  if [ -x "$tar_exe" ]; then
-    "$tar_exe" -xf "$(cygpath -w "$1/download")" -C "$(cygpath -w "$1/x")" ||
-      fail "Windows' tar.exe could not unpack the mise zip"
-  elif command -v unzip >/dev/null 2>&1; then
-    unzip -q "$1/download" -d "$1/x" || fail "unzip could not unpack the mise zip"
-  else
-    fail "unpacking the mise zip needs Windows' tar.exe or unzip, and neither is there"
-  fi
-  [ -f "$1/x/mise/bin/mise.exe" ] || fail "the mise zip holds no mise/bin/mise.exe"
-  for program in "$1"/x/mise/bin/*.exe; do
-    name="$(basename "$program")"
-    if [ "$name" = mise.exe ]; then
-      dest="$install_path"
-    else
-      dest="$(dirname "$install_path")/$name"
-    fi
-    # A running program cannot be overwritten but can be renamed, so the old
-    # one moves aside until the new one is in place.
-    if [ -e "$dest" ]; then
-      mv -f "$dest" "$dest.old-$$" || fail "could not move the old $dest aside"
-    fi
-    if ! cp -f "$program" "$dest"; then
-      [ ! -e "$dest.old-$$" ] || mv -f "$dest.old-$$" "$dest"
-      fail "could not copy $name to $dest"
-    fi
-    rm -f "$dest.old-$$" 2>/dev/null || true
-  done
 }
 
 # Prints path $1 with $HOME written as ~, for messages.
@@ -382,55 +301,46 @@ fetch_project() {
   fi
   tool="http:mise-setup-project[url=$url,format=tar.gz]@$(printf '%s' "${ref:-default}" | tr '/' '-')"
   tmp="$(mktemp -d)"
-  # mise.exe takes and prints Windows paths, so they are converted both ways
-  # on Windows.
-  data="$(native_path "$tmp")/data"
   say "downloading $repo${ref:+ at $ref} into $(pwd)"
-  MISE_DATA_DIR="$data" MISE_CACHE_DIR="$(native_path "$tmp")/cache" MISE_STATE_DIR="$(native_path "$tmp")/state" \
+  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" \
     "$install_path" install -q "$tool" || fail "could not download $repo${ref:+ at $ref}; for a private repository, set GITHUB_TOKEN"
-  source_dir="$(MISE_DATA_DIR="$data" "$install_path" where "$tool")" || fail "mise did not say where it put $repo"
-  cp -R "$(shell_path "$source_dir")/." .
+  source_dir="$(MISE_DATA_DIR="$tmp/data" "$install_path" where "$tool")" || fail "mise did not say where it put $repo"
+  cp -R "$source_dir/." .
   rm -rf "$tmp"
   say "running mise bootstrap in $(pwd)"
-  MISE_TRUSTED_CONFIG_PATHS="$(native_path "$(pwd)")" "$install_path" bootstrap --yes
+  MISE_TRUSTED_CONFIG_PATHS="$(pwd)" "$install_path" bootstrap --yes
 }
 
-# Windows: the two folder variables and the user Path, mise's folder and its
-# shims folder first, the execution policy, PowerShell's profile and niubash's
-# ~/.niubashrc and ~/.bash_profile, which setup.ps1 writes. This hands that
-# part to setup.ps1 itself, the copy beside this script when this is a file,
-# else the repository's, so the two scripts never set Windows up apart. It
-# runs it with the mise installed above, which setup.ps1 then leaves as it is,
-# and without MISE_SETUP_PROJECT, which this script does itself.
+# Windows: setup.ps1 does the whole job there, mise, the user environment and
+# Path, the profiles and MISE_SETUP_PROJECT, with the environment variables
+# this script got. This runs the copy beside this script when this is a file,
+# else the repository's, and ends with its exit code.
 setup_windows() {
   powershell="$(command -v powershell.exe || true)"
   [ -n "$powershell" ] || fail "setting up Windows needs powershell.exe, and it is not on PATH"
+  # setup.ps1 takes a Windows path, C:\Users\me, where Git Bash writes /c/Users/me.
+  if [ -n "${MISE_INSTALL_PATH:-}" ]; then
+    MISE_INSTALL_PATH="$(cygpath -w "$MISE_INSTALL_PATH")"
+    export MISE_INSTALL_PATH
+  fi
   # Piped in, as by `curl ... | sh`, $0 is the shell, so the copy beside it
   # counts only when this script is itself a file named setup.sh.
   ps1=""
   case "$0" in */setup.sh | setup.sh) [ ! -f "$0" ] || ps1="$(dirname "$0")/setup.ps1" ;; esac
-  say "setting up Windows' user environment, Path and profiles with setup.ps1"
   if [ -n "$ps1" ] && [ -f "$ps1" ]; then
-    MISE_VERSION="$version" MISE_INSTALL_PATH="$(cygpath -w "$install_path")" MISE_SETUP_PROJECT="" \
-      "$powershell" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps1")" || fail "setup.ps1 failed; see its output above"
-  else
-    MISE_VERSION="$version" MISE_INSTALL_PATH="$(cygpath -w "$install_path")" MISE_SETUP_PROJECT="" \
-      "$powershell" -NoProfile -ExecutionPolicy Bypass -Command \
-      "irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex" || fail "setup.ps1 failed; see its output above"
+    say "running $(cygpath -w "$ps1")"
+    exec "$powershell" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps1")"
   fi
+  say "running setup.ps1 from https://github.com/omergoktas/mise-setup"
+  exec "$powershell" -NoProfile -ExecutionPolicy Bypass -Command \
+    "irm https://raw.githubusercontent.com/omergoktas/mise-setup/main/setup.ps1 | iex"
 }
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
-if [ "$(get_os)" = windows ]; then
-  install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise.exe}"
-  case "$install_path" in *.exe | *.EXE) ;; *) install_path="$install_path.exe" ;; esac
-else
-  install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}"
-fi
+[ "$(get_os)" != windows ] || setup_windows
+install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}"
 install_mise
-if [ "$(get_os)" = windows ]; then
-  setup_windows
-elif [ ! -d "$HOME" ]; then
+if [ ! -d "$HOME" ]; then
   say "skipped the shell's startup files: $HOME is not a folder"
 elif [ "$(get_os)" = macos ]; then
   setup_zsh

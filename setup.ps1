@@ -45,9 +45,34 @@
     Fail 'this script is for Windows; use setup.sh on macOS and Linux'
   }
 
+  # The machine's own processor, whatever this PowerShell runs as. Started
+  # from an x64 program on an ARM64 Windows, such as Git Bash on GitHub's
+  # windows-11-arm runner, PowerShell runs emulated as x64, and then .NET's
+  # OSArchitecture and PROCESSOR_ARCHITECTURE say x64 too. So Windows'
+  # IsWow64Process2 decides first, which names the machine's own processor
+  # for every process, then the system-wide PROCESSOR_ARCHITECTURE in the
+  # registry.
   function Get-Arch {
     $arch = $null
-    try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
+    try {
+      if (-not ('MiseSetup.Machine' -as [type])) {
+        Add-Type -Namespace MiseSetup -Name Machine -MemberDefinition '[DllImport("kernel32.dll", SetLastError=true)] public static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);'
+      }
+      $processMachine = [uint16]0
+      $nativeMachine = [uint16]0
+      if ([MiseSetup.Machine]::IsWow64Process2([Diagnostics.Process]::GetCurrentProcess().Handle, [ref]$processMachine, [ref]$nativeMachine)) {
+        # IMAGE_FILE_MACHINE_AMD64 and IMAGE_FILE_MACHINE_ARM64.
+        if ($nativeMachine -eq 0x8664) { $arch = 'AMD64' } elseif ($nativeMachine -eq 0xAA64) { $arch = 'ARM64' }
+      }
+    } catch { }
+    if (-not $arch) {
+      try {
+        $arch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE).PROCESSOR_ARCHITECTURE
+      } catch { }
+    }
+    if (-not $arch) {
+      try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
+    }
     if (-not $arch) {
       $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     }
