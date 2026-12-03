@@ -19,10 +19,16 @@
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
+#   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
+#                      @branch or @commit, to install into ~\.config\mise (which
+#                      must be absent or empty), run `mise bootstrap` for, and
+#                      replace with a git checkout if git is available
 #   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to download into the current folder,
-#                      which must be empty, and to run `mise bootstrap` in
-#   GITHUB_TOKEN       a token for a private MISE_SETUP_PROJECT
+#                      @branch or @commit, to download into the current folder
+#                      (which must be empty) and run `mise bootstrap` for that
+#                      project alone
+#   GITHUB_TOKEN       a token for a private MISE_SETUP_CONFIG or
+#                      MISE_SETUP_PROJECT
 
 & {
   $ErrorActionPreference = 'Stop'
@@ -260,23 +266,19 @@
     }
   }
 
-  # Downloads the project $Spec names, owner/name with an optional @branch or
-  # @commit, into the current folder, which must be empty, and runs
-  # `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
-  # itself, as a tool of its http backend, with GITHUB_TOKEN for a private
-  # repository. It does so in throwaway folders, so nothing of it stays among
-  # mise's tools and a later run downloads it anew. A throwaway shims folder
-  # is among them: an install makes the shims folder hold the shims of the
-  # data folder's tools alone and deletes every other shim, so with the real
-  # shims folder, which MISE_SHIMS_DIR or a shims_dir setting of mise's names
-  # whatever the data folder, it would delete every real shim.
-  function Get-Project([string] $Exe, [string] $Spec) {
+  # Downloads GitHub's archive for $Spec (owner/name, optionally with @branch
+  # or @commit) into $Dest using mise's own http backend so no git or tar is
+  # needed. Runs in throwaway folders (data, cache, state, shims, config and
+  # ceiling path), so nothing stays among mise's tools, a later run downloads
+  # it anew, and no existing global or parent mise.toml can interfere. A
+  # throwaway shims folder is among them: an install makes the shims folder
+  # hold the shims of the data folder's tools alone and deletes every other
+  # shim, so with the real shims folder, which MISE_SHIMS_DIR or a shims_dir
+  # setting of mise's names whatever the data folder, it would delete every
+  # real shim.
+  function Get-RepoArchive([string] $Exe, [string] $VarName, [string] $Spec, [string] $Dest) {
     $repo, $ref = $Spec -split '@', 2
-    if ($repo -notmatch '^[^/]+/[^/]+$') { Fail "MISE_SETUP_PROJECT must be owner/name, optionally with @branch or @commit: $Spec" }
-    $here = (Get-Location).ProviderPath
-    if (Get-ChildItem -LiteralPath $here -Force | Select-Object -First 1) {
-      Fail "$here is not empty; run this in an empty folder to download $repo into it"
-    }
+    if ($repo -notmatch '^[^/\s]+/[^/\s]+$') { Fail "$VarName must be owner/name, optionally with @branch or @commit: $Spec" }
     # With a token, GitHub's API, which serves private repositories too;
     # without one, the website's archive, since the API allows only 60 requests
     # an hour without a token, counted per address, which a shared network or
@@ -289,31 +291,159 @@
     } else {
       $url = "https://github.com/$repo/archive/$(if ($ref) { $ref } else { 'HEAD' }).tar.gz"
     }
-    $tool = "http:mise-setup-project[url=$url,format=tar.gz]@$version"
+    $tool = "http:mise-setup-archive[url=$url,format=tar.gz]@$version"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     $saved = @{}
-    foreach ($name in 'MISE_DATA_DIR', 'MISE_CACHE_DIR', 'MISE_STATE_DIR', 'MISE_SHIMS_DIR') {
+    foreach ($name in 'MISE_DATA_DIR', 'MISE_CACHE_DIR', 'MISE_STATE_DIR', 'MISE_SHIMS_DIR', 'MISE_CONFIG_DIR', 'MISE_GLOBAL_CONFIG_FILE', 'MISE_CEILING_PATHS') {
       $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
     }
     try {
       $env:MISE_DATA_DIR = "$tmp\data"; $env:MISE_CACHE_DIR = "$tmp\cache"; $env:MISE_STATE_DIR = "$tmp\state"
-      $env:MISE_SHIMS_DIR = "$tmp\shims"
-      if ($ref) { Say "downloading $repo at $ref into $here" } else { Say "downloading $repo into $here" }
-      & $Exe install -q $tool
+      $env:MISE_SHIMS_DIR = "$tmp\shims"; $env:MISE_CONFIG_DIR = "$tmp\config"
+      $env:MISE_GLOBAL_CONFIG_FILE = "$tmp\config\config.toml"; $env:MISE_CEILING_PATHS = $tmp
+      $shownDest = $Dest.Replace($homeDir, '~')
+      if ($ref) { Say "downloading $repo at $ref into $shownDest" } else { Say "downloading $repo into $shownDest" }
+      & $Exe -C $tmp install -q $tool
       if ($LASTEXITCODE -ne 0) { Fail "could not download $Spec; for a private repository, set GITHUB_TOKEN" }
-      $source = & $Exe where $tool | Select-Object -Last 1
-      Copy-Tree $source $here
+      $source = & $Exe -C $tmp where $tool | Select-Object -Last 1
+      Copy-Tree $source $Dest
     } finally {
       foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
       Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Say "running mise bootstrap in $here"
-    $env:MISE_TRUSTED_CONFIG_PATHS = $here
+    return @{ Repo = $repo; Ref = $ref }
+  }
+
+  # Runs git through mise's global config environment (so a git installed by
+  # global bootstrap is found before any system git) with GITHUB_TOKEN supplied
+  # in memory via a credential helper when set, never written into .git/config.
+  function Invoke-ConfigGit([string] $Exe, [string] $ConfigDir, [string] $RunDir, [string[]] $GitArgs) {
+    $saved = @{}
+    foreach ($name in 'MISE_CONFIG_DIR', 'MISE_GLOBAL_CONFIG_FILE', 'MISE_CEILING_PATHS', 'GIT_TERMINAL_PROMPT') {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    $prevEap = $ErrorActionPreference
     try {
+      $env:MISE_CONFIG_DIR = $ConfigDir
+      Remove-Item Env:MISE_GLOBAL_CONFIG_FILE -ErrorAction SilentlyContinue
+      $env:MISE_CEILING_PATHS = $RunDir
+      $env:GIT_TERMINAL_PROMPT = '0'
+      $ErrorActionPreference = 'Continue'
+      if ($env:GITHUB_TOKEN) {
+        $helper = '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; }; f'
+        & $Exe -C $RunDir exec -- git -c credential.helper= -c "credential.https://github.com.helper=$helper" @GitArgs 2>$null | Out-Null
+      } else {
+        & $Exe -C $RunDir exec -- git @GitArgs 2>$null | Out-Null
+      }
+      return ($LASTEXITCODE -eq 0)
+    } catch {
+      return $false
+    } finally {
+      $ErrorActionPreference = $prevEap
+      foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+  }
+
+  # Installs the global mise config $Spec names into ~\.config\mise, runs
+  # `mise bootstrap` for that global config alone, and replaces it with a real
+  # git checkout when git is available (from the bootstrapped config or the
+  # system).
+  function Get-Config([string] $Exe, [string] $Spec) {
+    $configDir = Join-Path $homeDir '.config\mise'
+    $shown = $configDir.Replace($homeDir, '~')
+    if (Test-Path -LiteralPath $configDir -PathType Leaf) {
+      Fail "$shown exists and is not a folder"
+    }
+    if ((Test-Path -LiteralPath $configDir -PathType Container) -and (Get-ChildItem -LiteralPath $configDir -Force | Select-Object -First 1)) {
+      Fail "$shown already exists and is not empty; remove it first to set up $Spec there"
+    }
+    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
+    $info = Get-RepoArchive $Exe 'MISE_SETUP_CONFIG' $Spec $configDir
+    $repo = $info.Repo
+    $ref = $info.Ref
+
+    $work = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
+    $runDir = Join-Path $work 'run'
+    New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+    $saved = @{}
+    foreach ($name in 'MISE_CONFIG_DIR', 'MISE_GLOBAL_CONFIG_FILE', 'MISE_CEILING_PATHS') {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    try {
+      $env:MISE_CONFIG_DIR = $configDir
+      Remove-Item Env:MISE_GLOBAL_CONFIG_FILE -ErrorAction SilentlyContinue
+      $env:MISE_CEILING_PATHS = $runDir
+      Say "running mise bootstrap for $shown"
+      & $Exe -C $runDir bootstrap --yes
+      if ($LASTEXITCODE -ne 0) { Fail "mise bootstrap failed for $shown" }
+    } finally {
+      foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+
+    try {
+      if (Invoke-ConfigGit $Exe $configDir $runDir @('--version')) {
+        $cloneUrl = "https://github.com/$repo.git"
+        $cloneDir = Join-Path $work 'clone'
+        $cloned = $false
+        if ($ref) { Say "converting $shown to a git checkout of $repo at $ref" } else { Say "converting $shown to a git checkout of $repo" }
+        if (-not $ref) {
+          $cloned = Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', $cloneUrl, $cloneDir)
+        } elseif (Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--branch', $ref, $cloneUrl, $cloneDir)) {
+          $cloned = $true
+        } else {
+          Remove-Item -LiteralPath $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
+          if ((Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--no-checkout', $cloneUrl, $cloneDir)) -and
+              (Invoke-ConfigGit $Exe $configDir $runDir @('-C', $cloneDir, 'checkout', '-q', $ref))) {
+            $cloned = $true
+          }
+        }
+        if ($cloned) {
+          $oldDir = Join-Path $work 'old'
+          Move-Item -LiteralPath $configDir -Destination $oldDir -Force
+          try {
+            Move-Item -LiteralPath $cloneDir -Destination $configDir -Force
+          } catch {
+            Move-Item -LiteralPath $oldDir -Destination $configDir -Force -ErrorAction SilentlyContinue
+            throw
+          }
+        } else {
+          Say "warning: could not clone $cloneUrl; keeping $shown as a plain copy"
+        }
+      } else {
+        Say "keeping $shown as a plain copy (git is not installed)"
+      }
+    } finally {
+      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  # Downloads the project $Spec names into the current folder, which must be
+  # empty, and runs `mise bootstrap` for that project alone, isolated from any
+  # global or parent mise.toml.
+  function Get-Project([string] $Exe, [string] $Spec) {
+    $here = (Get-Location).ProviderPath
+    if (Get-ChildItem -LiteralPath $here -Force | Select-Object -First 1) {
+      Fail "$here is not empty; run this in an empty folder to download $Spec into it"
+    }
+    [void](Get-RepoArchive $Exe 'MISE_SETUP_PROJECT' $Spec $here)
+    $tmpCfg = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $tmpCfg -Force | Out-Null
+    $saved = @{}
+    foreach ($name in 'MISE_CONFIG_DIR', 'MISE_GLOBAL_CONFIG_FILE', 'MISE_CEILING_PATHS', 'MISE_TRUSTED_CONFIG_PATHS') {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    try {
+      $env:MISE_CONFIG_DIR = $tmpCfg
+      $env:MISE_GLOBAL_CONFIG_FILE = "$tmpCfg\config.toml"
+      $env:MISE_CEILING_PATHS = $here
+      $env:MISE_TRUSTED_CONFIG_PATHS = $here
+      Say "running mise bootstrap in $here"
       & $Exe bootstrap --yes
       if ($LASTEXITCODE -ne 0) { Fail "mise bootstrap failed in $here" }
     } finally {
-      Remove-Item Env:MISE_TRUSTED_CONFIG_PATHS -ErrorAction SilentlyContinue
+      foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+      Remove-Item -LiteralPath $tmpCfg -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
 
@@ -334,9 +464,9 @@
 
   # The three folder variables, so mise keeps its tools in ~\.local\share\mise,
   # its cache in ~\.cache\mise and its shims in ~\.local\share\mise\bin, as on
-  # macOS and Linux. mise names its shims folder shims; bin lets a program
-  # that looks for bin\bash.exe beside the git it finds, as Claude Code does,
-  # find mise's bash shim there, and the folder is the same from the first
+  # macOS and Linux. mise names its shims folder shims; bin matches the
+  # standard executable folder name expected by tools that look for sibling
+  # binaries beside a shim on Path, and the folder is the same from the first
   # run, whatever a shims_dir setting of mise's says, which loses to the
   # variable.
   $shimsDir = "$homeDir\.local\share\mise\bin"
@@ -374,10 +504,8 @@
   Add-Line $profilePath '$env:MISE_PWSH_CHPWD_WARNING = 0; (& mise activate pwsh) | Out-String | Invoke-Expression'
 
   # Bash's activation, for interactive shells alone, in ~\.bashrc.
-  # niubash 1.5.1 reads ~\.bashrc directly in interactive and login shells
-  # with NIU_RC_POLICY=bashrc-fallback and no ~\.niubashrc (by default it
-  # reads ~\.niubashrc alone), and Git for Windows creates its own
-  # ~\.bash_profile loading ~\.bashrc when none exists.
+  # Git for Windows creates its own ~\.bash_profile loading ~\.bashrc when
+  # none exists.
   Add-Line "$homeDir\.bashrc" 'if [[ $- == *i* ]]; then eval "$(mise activate bash)"; fi'
 
   # GitHub Actions starts each step of a job anew and reads neither the user's
@@ -396,6 +524,7 @@
     }
   }
 
+  if ($env:MISE_SETUP_CONFIG) { Get-Config $installPath $env:MISE_SETUP_CONFIG }
   if ($env:MISE_SETUP_PROJECT) { Get-Project $installPath $env:MISE_SETUP_PROJECT }
 
   Say 'done; open a new terminal to use mise'

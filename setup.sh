@@ -21,10 +21,16 @@
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
+#   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
+#                      @branch or @commit, to install into ~/.config/mise (which
+#                      must be absent or empty), run `mise bootstrap` for, and
+#                      replace with a git checkout if git is available
 #   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to download into the current folder,
-#                      which must be empty, and to run `mise bootstrap` in
-#   GITHUB_TOKEN       a token for a private MISE_SETUP_PROJECT
+#                      @branch or @commit, to download into the current folder
+#                      (which must be empty) and run `mise bootstrap` for that
+#                      project alone
+#   GITHUB_TOKEN       a token for a private MISE_SETUP_CONFIG or
+#                      MISE_SETUP_PROJECT
 
 set -eu
 
@@ -272,10 +278,9 @@ prepend_block() {
 # The three folder variables keep a value set before, such as one of a test,
 # and otherwise put mise's tools in ~/.local/share/mise, its cache in
 # ~/.cache/mise and its shims in ~/.local/share/mise/bin on every system. mise
-# names its shims folder shims; bin, the name of every folder of programs,
-# lets a program that looks for bin/bash beside the git it finds, as Claude
-# Code on Windows does, find mise's bash shim there. A shims_dir setting of
-# mise's loses to the variable.
+# names its shims folder shims; bin matches the standard executable folder name
+# expected by tools that look for sibling binaries beside a shim on PATH. A
+# shims_dir setting of mise's loses to the variable.
 make_blocks() {
   mise='~/.local/bin/mise'
   bash_activate="eval \"\$($mise activate bash)\""
@@ -413,46 +418,176 @@ setup_github_actions() {
   fi
 }
 
-# Downloads the project MISE_SETUP_PROJECT names, owner/name with an optional
-# @branch or @commit, into the current folder, which must be empty, and runs
-# `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
-# itself, as a tool of its http backend, with GITHUB_TOKEN for a private
-# repository, so no git or tar is needed. It does so in throwaway folders, so
-# nothing of it stays among mise's tools and a later run downloads it anew. A
-# throwaway shims folder is among them: an install makes the shims folder hold
-# the shims of the data folder's tools alone and deletes every other shim, so
-# with the real shims folder, which MISE_SHIMS_DIR or a shims_dir setting of
-# mise's names whatever the data folder, it would delete every real shim.
-fetch_project() {
-  repo="${MISE_SETUP_PROJECT%%@*}"
-  ref=""
-  case "$MISE_SETUP_PROJECT" in *@*) ref="${MISE_SETUP_PROJECT#*@}" ;; esac
-  case "$repo" in
+# Parses owner/name[@ref] from $2 (variable name $1) into parsed_repo and
+# parsed_ref, then downloads GitHub's archive into folder $3 using mise's own
+# http backend so no git or tar is needed. It runs in throwaway folders (data,
+# cache, state, shims, config and ceiling path), so nothing of it stays among
+# mise's tools, a later run downloads it anew, and no existing global or parent
+# mise.toml can interfere with the download. A throwaway shims folder is among
+# them: an install makes the shims folder hold the shims of the data folder's
+# tools alone and deletes every other shim, so with the real shims folder,
+# which MISE_SHIMS_DIR or a shims_dir setting of mise's names whatever the data
+# folder, it would delete every real shim.
+download_repo() {
+  var_name="$1"
+  spec="$2"
+  dest="$3"
+  parsed_repo="${spec%%@*}"
+  parsed_ref=""
+  case "$spec" in *@*) parsed_ref="${spec#*@}" ;; esac
+  case "$parsed_repo" in
+    '' | /* | */ | */*/* | *[[:space:]]*)
+      fail "$var_name must be owner/name, optionally with @branch or @commit: $spec" ;;
     */*) ;;
-    *) fail "MISE_SETUP_PROJECT must be owner/name, optionally with @branch or @commit: $MISE_SETUP_PROJECT" ;;
+    *) fail "$var_name must be owner/name, optionally with @branch or @commit: $spec" ;;
   esac
-  [ -z "$(ls -A .)" ] || fail "$(pwd) is not empty; run this in an empty folder to download $repo into it"
   # With a token, GitHub's API, which serves private repositories too; without
   # one, the website's archive, since the API allows only 60 requests an hour
   # without a token, counted per address, which a shared network or a CI
   # runner uses up quickly.
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    url="https://api.github.com/repos/$repo/tarball${ref:+/$ref}"
+    url="https://api.github.com/repos/$parsed_repo/tarball${parsed_ref:+/$parsed_ref}"
   else
-    url="https://github.com/$repo/archive/${ref:-HEAD}.tar.gz"
+    url="https://github.com/$parsed_repo/archive/${parsed_ref:-HEAD}.tar.gz"
   fi
-  tool="http:mise-setup-project[url=$url,format=tar.gz]@$(printf '%s' "${ref:-default}" | tr '/' '-')"
+  tool="http:mise-setup-archive[url=$url,format=tar.gz]@$(printf '%s' "${parsed_ref:-default}" | tr '/' '-')"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  say "downloading $repo${ref:+ at $ref} into $(pwd)"
-  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" MISE_SHIMS_DIR="$tmp/shims" \
-    "$install_path" install -q "$tool" || fail "could not download $repo${ref:+ at $ref}; for a private repository, set GITHUB_TOKEN"
-  source_dir="$(MISE_DATA_DIR="$tmp/data" MISE_SHIMS_DIR="$tmp/shims" "$install_path" where "$tool")" || fail "mise did not say where it put $repo"
-  cp -R "$source_dir/." .
+  say "downloading $parsed_repo${parsed_ref:+ at $parsed_ref} into $(show "$dest")"
+  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" \
+    MISE_SHIMS_DIR="$tmp/shims" MISE_CONFIG_DIR="$tmp/config" \
+    MISE_GLOBAL_CONFIG_FILE="$tmp/config/config.toml" MISE_CEILING_PATHS="$tmp" \
+    "$install_path" -C "$tmp" install -q "$tool" ||
+    fail "could not download $parsed_repo${parsed_ref:+ at $parsed_ref}; for a private repository, set GITHUB_TOKEN"
+  source_dir="$(MISE_DATA_DIR="$tmp/data" MISE_SHIMS_DIR="$tmp/shims" \
+    MISE_CONFIG_DIR="$tmp/config" MISE_GLOBAL_CONFIG_FILE="$tmp/config/config.toml" \
+    MISE_CEILING_PATHS="$tmp" "$install_path" -C "$tmp" where "$tool")" ||
+    fail "mise did not say where it put $parsed_repo"
+  cp -R "$source_dir/." "$dest"
   rm -rf "$tmp"
   trap - EXIT
+}
+
+# Runs git through mise's global config environment (so a git installed by
+# global bootstrap is found before any system git) with GITHUB_TOKEN supplied
+# in memory via a credential helper when set, never written into .git/config.
+run_config_git() {
+  config_dir="$1"
+  run_dir="$2"
+  shift 2
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    (
+      unset MISE_GLOBAL_CONFIG_FILE
+      GIT_TERMINAL_PROMPT=0 MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$run_dir" \
+        "$install_path" -C "$run_dir" exec -- git \
+        -c credential.helper= \
+        -c 'credential.https://github.com.helper=!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; }; f' \
+        "$@"
+    )
+  else
+    (
+      unset MISE_GLOBAL_CONFIG_FILE
+      GIT_TERMINAL_PROMPT=0 MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$run_dir" \
+        "$install_path" -C "$run_dir" exec -- git "$@"
+    )
+  fi
+}
+
+# Succeeds when a usable git is available in mise's global environment, skipping
+# macOS's /usr/bin/git stub when Xcode Command Line Tools are not installed.
+has_config_git() {
+  config_dir="$1"
+  run_dir="$2"
+  git_bin="$(
+    unset MISE_GLOBAL_CONFIG_FILE
+    MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$run_dir" \
+      "$install_path" -C "$run_dir" exec -- sh -c 'command -v git' 2>/dev/null || true
+  )"
+  [ -n "$git_bin" ] || return 1
+  if [ "$(get_os)" = macos ] && [ "$git_bin" = "/usr/bin/git" ] && ! xcode-select -p >/dev/null 2>&1; then
+    return 1
+  fi
+  (
+    unset MISE_GLOBAL_CONFIG_FILE
+    MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$run_dir" \
+      "$install_path" -C "$run_dir" exec -- git --version >/dev/null 2>&1
+  )
+}
+
+# Installs the global mise config MISE_SETUP_CONFIG names into ~/.config/mise,
+# runs `mise bootstrap` for that global config alone, and replaces it with a
+# real git checkout when git is available (from the bootstrapped config or the
+# system).
+fetch_config() {
+  config_dir="$HOME/.config/mise"
+  if [ -e "$config_dir" ] && [ ! -d "$config_dir" ]; then
+    fail "$(show "$config_dir") exists and is not a folder"
+  fi
+  if [ -d "$config_dir" ] && [ -n "$(ls -A "$config_dir")" ]; then
+    fail "$(show "$config_dir") already exists and is not empty; remove it first to set up $MISE_SETUP_CONFIG there"
+  fi
+  mkdir -p "$config_dir"
+  download_repo MISE_SETUP_CONFIG "$MISE_SETUP_CONFIG" "$config_dir"
+
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/run"
+  say "running mise bootstrap for $(show "$config_dir")"
+  (
+    unset MISE_GLOBAL_CONFIG_FILE
+    MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$work/run" \
+      "$install_path" -C "$work/run" bootstrap --yes
+  )
+
+  if has_config_git "$config_dir" "$work/run"; then
+    clone_url="https://github.com/$parsed_repo.git"
+    clone_dir="$work/clone"
+    cloned=0
+    say "converting $(show "$config_dir") to a git checkout of $parsed_repo${parsed_ref:+ at $parsed_ref}"
+    if [ -z "$parsed_ref" ]; then
+      if run_config_git "$config_dir" "$work/run" clone -q "$clone_url" "$clone_dir"; then
+        cloned=1
+      fi
+    elif run_config_git "$config_dir" "$work/run" clone -q --branch "$parsed_ref" "$clone_url" "$clone_dir" 2>/dev/null; then
+      cloned=1
+    else
+      rm -rf "$clone_dir"
+      if run_config_git "$config_dir" "$work/run" clone -q --no-checkout "$clone_url" "$clone_dir" &&
+        run_config_git "$config_dir" "$work/run" -C "$clone_dir" checkout -q "$parsed_ref"; then
+        cloned=1
+      fi
+    fi
+    if [ "$cloned" -eq 1 ]; then
+      mv "$config_dir" "$work/old"
+      if ! mv "$clone_dir" "$config_dir"; then
+        mv "$work/old" "$config_dir" || true
+        fail "could not move git checkout into $(show "$config_dir")"
+      fi
+    else
+      say "warning: could not clone $clone_url; keeping $(show "$config_dir") as a plain copy"
+    fi
+  else
+    say "keeping $(show "$config_dir") as a plain copy (git is not installed)"
+  fi
+  rm -rf "$work"
+  trap - EXIT
+}
+
+# Downloads the project MISE_SETUP_PROJECT names into the current folder, which
+# must be empty, and runs `mise bootstrap` for that project alone, isolated
+# from any global or parent mise.toml.
+fetch_project() {
+  [ -z "$(ls -A .)" ] || fail "$(pwd) is not empty; run this in an empty folder to download $MISE_SETUP_PROJECT into it"
+  download_repo MISE_SETUP_PROJECT "$MISE_SETUP_PROJECT" "."
+
+  tmp_cfg="$(mktemp -d)"
+  trap 'rm -rf "$tmp_cfg"' EXIT
   say "running mise bootstrap in $(pwd)"
-  MISE_TRUSTED_CONFIG_PATHS="$(pwd)" "$install_path" bootstrap --yes
+  MISE_CONFIG_DIR="$tmp_cfg" MISE_GLOBAL_CONFIG_FILE="$tmp_cfg/config.toml" \
+    MISE_CEILING_PATHS="$(pwd)" MISE_TRUSTED_CONFIG_PATHS="$(pwd)" \
+    "$install_path" bootstrap --yes
+  rm -rf "$tmp_cfg"
+  trap - EXIT
 }
 
 # Windows: setup.ps1 does the whole job there, mise, the user environment and
@@ -495,5 +630,6 @@ else
   setup_bash
 fi
 setup_github_actions
+[ -z "${MISE_SETUP_CONFIG:-}" ] || fetch_config
 [ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
 say "done; open a new terminal to use mise"

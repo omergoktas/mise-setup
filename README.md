@@ -1,6 +1,6 @@
 # mise-setup
 
-Installs [mise](https://mise.jdx.dev) on a new machine, sets up the shell to use it, and can download a project and bootstrap it too.
+Installs [mise](https://mise.jdx.dev) on a new machine, configures shell startup files to use it, and can optionally bootstrap a global mise config, a project repository, or both.
 
 ## Use
 
@@ -16,36 +16,64 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-On Windows, `setup.sh` in Git Bash runs `setup.ps1` with the same options, so both set the machine up the same way. No sudo or administrator rights are needed. Running it again changes nothing that is already in place. Open a new terminal afterwards.
+On Windows, `setup.sh` in Git Bash hands off to `setup.ps1` with the same environment variables, so both set the machine up the same way. No sudo or administrator rights are needed. Running it again leaves existing setup untouched. Open a new terminal afterward.
 
 ## Options
 
-Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in place of `sh`, or `$env:MISE_VERSION = '2026.11.10'` first on Windows:
+Set any of these environment variables before `sh` or `iex`:
 
-- `MISE_VERSION`: the mise release to install. The newest one by default.
-- `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, written `owner/name`, or `owner/name@<branch or commit>`.
-- `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
+- `MISE_VERSION`: the mise release to install (such as `2026.11.10` or `v2026.11.10`). The newest release by default.
+- `MISE_SETUP_CONFIG`: a GitHub repository (`owner/name` or `owner/name@<branch or commit>`) to install into `~/.config/mise`, which must be absent or empty, and run `mise bootstrap` for. Downloads as a tarball first (so no pre-installed `git` is needed), runs `mise bootstrap` for the global config alone, and then replaces `~/.config/mise` with a real `git` checkout if `git` is available (either installed by your global config or already on the machine).
+- `MISE_SETUP_PROJECT`: a GitHub repository (`owner/name` or `owner/name@<branch or commit>`) to download into the current folder, which must be empty, and run `mise bootstrap` for that project alone (isolated from any global or parent `mise.toml`).
+- `GITHUB_TOKEN`: a GitHub token for a private `MISE_SETUP_CONFIG` or `MISE_SETUP_PROJECT`. With it, downloads use GitHub's API and the `MISE_SETUP_CONFIG` `git clone` authenticates in memory (never writing the token into `.git/config`); without it, downloads use GitHub's archive URL, which has no unauthenticated API rate limit.
 
-For example, to download and bootstrap a repository into a new empty folder (omit `GITHUB_TOKEN` for a public repository like `omergoktas/mise-config`):
+Any other environment variables set before the command pass straight through to `mise bootstrap` — so if your config needs a secret key during bootstrap (such as `FNOX_AGE_KEY` or `SOPS_AGE_KEY`), setting that tool's own environment variable before `sh` or `iex` works automatically.
+
+Both `MISE_SETUP_CONFIG` and `MISE_SETUP_PROJECT` can be passed in the same command: global config installs and bootstraps first, and the project bootstraps on its own afterward.
+
+## Examples
+
+### 1. Personal computer (install mise + global config)
+
+The typical setup on a new machine: install mise, wire up your shells, and bootstrap your global config into `~/.config/mise` (omit `GITHUB_TOKEN` for a public repository):
 
 macOS, Linux, and Windows in Git Bash:
 
 ```sh
-mkdir mise-config && cd mise-config
 curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | \
-  MISE_SETUP_PROJECT=omergoktas/mise-config@master GITHUB_TOKEN=ghp_... sh
+  MISE_SETUP_CONFIG=omergoktas/mise-config GITHUB_TOKEN=ghp_... sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-mkdir mise-config; cd mise-config
-$env:MISE_SETUP_PROJECT = 'omergoktas/mise-config@master'
+$env:MISE_SETUP_CONFIG = 'omergoktas/mise-config'
 $env:GITHUB_TOKEN = 'ghp_...'
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-A GitHub Actions workflow, for example, installs a fixed mise and downloads the commit it builds, with the same command as a computer:
+### 2. Single project / ephemeral environment (no global config)
+
+When you only want to pull and bootstrap one project in a fresh, empty folder — for example in a throwaway container, build box, or automated runner — without setting up a permanent global config:
+
+macOS, Linux, and Windows in Git Bash:
+
+```sh
+mkdir my-project && cd my-project
+curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | \
+  MISE_SETUP_PROJECT=owner/my-project@main GITHUB_TOKEN=ghp_... sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+mkdir my-project; cd my-project
+$env:MISE_SETUP_PROJECT = 'owner/my-project@main'
+$env:GITHUB_TOKEN = 'ghp_...'
+irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
+```
+
+In a GitHub Actions workflow, the same command installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`:
 
 ```yaml
 env:
@@ -62,11 +90,9 @@ jobs:
       - run: mise run build
 ```
 
-The job's later steps then find mise on their own.
-
 ## Locations
 
-Unlike mise's own install scripts and per-OS defaults, `mise-setup` installs into one fixed layout on macOS, Linux, and Windows so every machine uses the same paths (so `MISE_INSTALL_PATH` and install-time overrides for the folders below are not supported):
+Unlike mise's own install scripts and per-OS defaults, `mise-setup` installs into one fixed layout on macOS, Linux, and Windows so every machine uses the same paths (`MISE_INSTALL_PATH` and install-time overrides for these folders are not supported):
 
 | What | mise-setup (all platforms) | Upstream mise default |
 | --- | --- | --- |
@@ -77,18 +103,19 @@ Unlike mise's own install scripts and per-OS defaults, `mise-setup` installs int
 | State (left at default) | `~/.local/state/mise` (`~\.local\state\mise`) | `~/.local/state/mise` on all platforms |
 | Config (left at default) | `~/.config/mise` (`~\.config\mise`) | `~/.config/mise` on all platforms |
 
-Why `bin` instead of `shims`: programs that look for `bin/bash` beside the `git` they find (such as Claude Code on Windows) find mise's `bash` shim there. Because `MISE_SHIMS_DIR` is set in the environment, it outranks any `shims_dir` setting in a mise config file. On macOS and Linux, the shell startup files write `${VAR:-default}`, so a one-off runtime override (such as in a test) still works.
+Why `bin` instead of `shims`: tools that look for sibling executables in a `bin` folder next to a program they find on `PATH` find mise's shims there. Because `MISE_SHIMS_DIR` is set in the environment, it outranks any `shims_dir` setting in a mise config file. On macOS and Linux, the shell startup files write `${VAR:-default}`, so a one-off runtime override (such as in a test) still works.
 
 ## What it does
 
-1. Downloads mise from its GitHub release and checks it against the release's checksums. It needs only `curl` and the basic commands every system has, so it also runs in a bare container.
+1. Downloads mise from its GitHub release and verifies its SHA-256 against the release's `SHASUMS256.txt`. On macOS and Linux it needs only `curl`, `sha256sum` or `shasum`, and standard POSIX utilities, so it runs in bare containers too.
 2. Sets `MISE_DATA_DIR`, `MISE_CACHE_DIR`, and `MISE_SHIMS_DIR` to the fixed folders in [Locations](#locations).
-3. Makes the shell load mise. A terminal you type in gets mise's activation, which puts the tools of the folder you are in on `PATH` and follows every `cd`. Every other shell, such as one an app starts, or the one VS Code starts to read your environment, gets mise's shims, which run the version that the folder of each call names:
-   - macOS: the variables in `~/.zshenv`, the shims in `~/.zprofile` and the activation in `~/.zshrc`. A program started from the Dock reads none of these files, and a command run over SSH reads `~/.zshenv` alone.
-   - Linux: the variables and a block at the top of `~/.bashrc`, which activates mise in a command run over SSH and puts the shims on `PATH` for the rest of the file in every other shell; a block at its end, which activates mise in a terminal; and the variables at the top and a block at the end of the profile file a login bash reads, the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, or a new `~/.bash_profile`. On Arch, and on distributions that keep its bash, a command run over SSH reads no startup file at all, since Arch builds bash without `SSH_SOURCE_BASHRC`, so name mise by its path there, as in `ssh host '~/.local/bin/mise run build'`.
-   - Windows: the variables and the front of the user `Path` in the user environment, which every program gets, the PowerShell profile, and `~\.bashrc`. niubash reads `~\.bashrc` directly (in interactive and login shells from 1.5.1 on) only with `NIU_RC_POLICY=bashrc-fallback` in its environment, such as from a mise file's `[env]`, and no `~\.niubashrc`; by default it reads `~\.niubashrc` alone. Git for Windows creates its own `~\.bash_profile` loading `~\.bashrc` if no profile file exists. Programs that do not start from a shell find the system `Path`'s folders, such as `System32`'s, before the user's.
-4. In a GitHub Actions job, also puts the same folders and variables into the files GitHub reads between steps, `GITHUB_PATH` and `GITHUB_ENV`, so the job's later steps find mise. Nowhere else.
-5. With `MISE_SETUP_PROJECT`, downloads the project with mise itself, so no git is needed, and runs `mise bootstrap` in it.
+3. Makes shells load mise. An interactive terminal gets mise's activation, which puts the current folder's tool directories on `PATH`, loads `[env]`, and updates on every `cd`. Every other shell (such as one an app or editor spawns without a terminal) gets mise's shims, which resolve tool versions per directory:
+   - macOS: the folder variables in `~/.zshenv`, the shims in `~/.zprofile`, and activation in `~/.zshrc`. Programs launched from the Dock read none of these files, and non-interactive SSH commands read `~/.zshenv` alone.
+   - Linux: the folder variables and an SSH/shims block at the top of `~/.bashrc`, an activation block at the bottom of `~/.bashrc`, and the folder variables at the top and a login block at the bottom of the first existing file among `~/.bash_profile`, `~/.bash_login`, and `~/.profile` (or a new `~/.bash_profile`). On Arch and Arch-based distros, non-interactive SSH commands read no startup file because bash is built without `SSH_SOURCE_BASHRC`; invoke `~/.local/bin/mise` directly or wrap in `bash -lc`.
+   - Windows: sets the three folder variables and prepends `~\.local\bin` and `~\.local\share\mise\bin` to the user `Path`, sets PowerShell's `CurrentUser` execution policy to `RemoteSigned`, adds activation to `$PROFILE`, and adds interactive activation to `~\.bashrc`. Git for Windows creates a `~\.bash_profile` loading `~\.bashrc` when none exists. Non-shell programs search the system `Path` (such as `System32`) before the user `Path`.
+4. Inside GitHub Actions (`GITHUB_ACTIONS=true`), writes the same folders and environment variables to `GITHUB_PATH` and `GITHUB_ENV` for later steps. Nowhere else.
+5. With `MISE_SETUP_CONFIG`, downloads the config repository archive into `~/.config/mise`, runs `mise bootstrap --yes` for that global config alone, and replaces `~/.config/mise` with a `git` checkout if `git` is available afterward.
+6. With `MISE_SETUP_PROJECT`, downloads the project archive into the current empty folder and runs `mise bootstrap --yes` for that project alone, isolated from global and parent `mise.toml` files.
 
 ## What each shell gets
 
@@ -117,8 +144,8 @@ A quick summary of which shells and programs get full activation, shims only, or
 
 | Use case | Gets |
 | --- | --- |
-| PowerShell window, interactive niubash (`bash -i`, `bash -l -i`, with `NIU_RC_POLICY=bashrc-fallback` and no `~\.niubashrc`) | **Activation** (mise ahead of `System32`) |
-| Git Bash window (`bash -l -i`) | **Activation** (Git for Windows creates `~\.bash_profile` if no profile file exists; a pre-existing `~\.profile` that does not load `~\.bashrc` skips it) |
+| PowerShell window | **Activation** (mise ahead of `System32`) |
+| Git Bash window (`bash -l -i`) and interactive bash reading `~\.bashrc` | **Activation** (Git for Windows creates `~\.bash_profile` if no profile file exists; a pre-existing `~\.profile` that does not load `~\.bashrc` skips it) |
 | GUI apps, `cmd.exe`, non-interactive bash (`bash -c`, `bash -l -c`), non-interactive SSH commands | **Shims** (from the user `Path`, behind the system `Path` such as `System32`) |
 
 ## License
