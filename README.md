@@ -26,21 +26,20 @@ Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in pla
 - `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, written `owner/name`, or `owner/name@<branch or commit>`.
 - `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
 
-For example, to install a fixed mise and download and bootstrap a repository into a new empty folder (omit `GITHUB_TOKEN` for a public repository like `omergoktas/mise-config`):
+For example, to download and bootstrap a repository into a new empty folder (omit `GITHUB_TOKEN` for a public repository like `omergoktas/mise-config`):
 
 macOS, Linux, and Windows in Git Bash:
 
 ```sh
 mkdir mise-config && cd mise-config
 curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | \
-  MISE_VERSION=2026.11.10 MISE_SETUP_PROJECT=omergoktas/mise-config@master GITHUB_TOKEN=ghp_... sh
+  MISE_SETUP_PROJECT=omergoktas/mise-config@master GITHUB_TOKEN=ghp_... sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
 mkdir mise-config; cd mise-config
-$env:MISE_VERSION = '2026.11.10'
 $env:MISE_SETUP_PROJECT = 'omergoktas/mise-config@master'
 $env:GITHUB_TOKEN = 'ghp_...'
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
