@@ -214,11 +214,59 @@ add_line() {
   say "added to $(show "$1"): $2"
 }
 
+nl='
+'
+
+# Succeeds when file $1 holds block $2, a few lines of text, whole and in a
+# row. A block counts as one unit, since the blocks below share lines.
+has_block() {
+  [ -f "$1" ] || return 1
+  case "$nl$(cat "$1")$nl" in
+  *"$nl$2$nl"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Adds block $2 at the end of file $1, after an empty line, unless the file
+# holds it already; $3 names the block in messages.
+add_block() {
+  if has_block "$1" "$2"; then
+    say "$(show "$1") has $3"
+    return 0
+  fi
+  {
+    if [ -s "$1" ]; then
+      # Ends the file's last line, then leaves an empty line before the block.
+      [ -z "$(tail -c 1 "$1")" ] || printf '\n'
+      [ -z "$(tail -n 1 "$1")" ] || printf '\n'
+    fi
+    printf '%s\n' "$2"
+  } >>"$1"
+  say "added $3 to $(show "$1")"
+}
+
+# Puts block $2 at the top of file $1, with an empty line after it, unless the
+# file holds it already; $3 names the block in messages. The file is rewritten
+# in place, so it keeps its permissions and stays a link when it is one.
+prepend_block() {
+  if has_block "$1" "$2"; then
+    say "$(show "$1") has $3"
+    return 0
+  fi
+  if [ -s "$1" ]; then
+    rest="$(cat "$1")"
+    printf '%s\n\n%s\n' "$2" "$rest" >"$1"
+  else
+    printf '%s\n' "$2" >"$1"
+  fi
+  say "added $3 at the top of $(show "$1")"
+}
+
 # Prints the mise program as the shell lines name it: ~/.local/bin/mise in
 # the default place, else the path itself, in single quotes when it holds
 # anything but letters, digits and ./_-.
 mise_word() {
-  if [ "$install_path" = "$HOME/.local/bin/mise" ] && [ "$1" = tilde ]; then
+  if [ "$install_path" = "$HOME/.local/bin/mise" ]; then
     echo '~/.local/bin/mise'
     return 0
   fi
@@ -228,36 +276,121 @@ mise_word() {
   esac
 }
 
-data_line='export MISE_DATA_DIR="$HOME/.local/share/mise"'
-cache_line='export MISE_CACHE_DIR="$HOME/.cache/mise"'
+# The text this script writes into the shells' startup files. The rule behind
+# it: a shell a person types into, interactive with a terminal on its
+# standard input, gets mise's activation, which puts the folders of the
+# versions the current folder names on PATH, follows every cd, and keeps
+# mise's shims behind them; every other shell gets mise's shims alone, which
+# start mise at every call, about 23 ms on an ARM64 Linux machine, and run the
+# version that the folder of each call names. So a program that reads the
+# environment through a shell with no terminal, as VS Code does with
+# `$SHELL -i -l -c`, runs each project's own versions. Each block starts with a
+# comment that says what it is for.
+#
+# The three folder variables keep a value set before, such as one of a test,
+# and otherwise put mise's tools in ~/.local/share/mise, its cache in
+# ~/.cache/mise and its shims in ~/.local/share/mise/bin on every system. mise
+# names its shims folder shims; bin, the name of every folder of programs,
+# lets a program that looks for bin/bash beside the git it finds, as Claude
+# Code on Windows does, find mise's bash shim there. A shims_dir setting of
+# mise's loses to the variable.
+make_blocks() {
+  mise="$(mise_word)"
+  bash_activate="eval \"\$($mise activate bash)\""
+  bash_shims="eval \"\$($mise activate bash --shims)\""
+  zsh_activate="eval \"\$($mise activate zsh)\""
+  zsh_shims="eval \"\$($mise activate zsh --shims)\""
 
-# macOS: mise's own line in ~/.zshrc, as https://mise.run/zsh writes it, the
-# two folder variables in ~/.zshenv, which every zsh reads first, and the
-# shims line in ~/.zprofile, which programs started from the Dock read.
-setup_zsh() {
-  zshrc="${ZDOTDIR-$HOME}/.zshrc"
-  if grep -qF -e '# added by https://mise.run/zsh' -e '# added by https://github.com/omergoktas/mise-setup' "$zshrc" 2>/dev/null; then
-    say "$(show "$zshrc") has mise's activation"
+  vars_block='# mise: the folders of its tools, its cache and its shims
+export MISE_DATA_DIR="${MISE_DATA_DIR:-$HOME/.local/share/mise}"
+export MISE_CACHE_DIR="${MISE_CACHE_DIR:-$HOME/.cache/mise}"
+export MISE_SHIMS_DIR="${MISE_SHIMS_DIR:-$MISE_DATA_DIR/bin}"'
+
+  # The end of the profile file, which sh reads too where it is ~/.profile,
+  # so it is plain POSIX shell.
+  profile_block="# mise: a terminal gets mise's activation; every other shell, such as one an
+# app or an IDE starts, gets mise's shims, in front of the lines above.
+"'if [ -t 0 ] && case $-:${BASH_VERSION-} in *i*:?*) true ;; *) false ;; esac; then
+  '"$bash_activate
+else
+  $bash_shims
+fi"
+
+  bashrc_top_block="$vars_block
+
+# mise: a command run over SSH gets mise's activation here, before any line
+# below can return early. Every other shell gets mise's shims, so the lines
+# below find mise's tools before mise's activation runs.
+"'if shopt -q login_shell || [[ $- == *i* ]]; then
+  '"$bash_shims
+else
+  $bash_activate
+fi"
+
+  bashrc_bottom_block="# mise: a terminal gets mise's activation here, after the distribution's PATH
+# lines, and so does a command run over SSH that got this far, a second time.
+# A shell with no terminal, such as one a program starts to read your
+# environment, gets the shims again, in front of those lines. The profile sets
+# up a login shell.
+"'if ! shopt -q login_shell; then
+  if [[ $- == *i* && ! -t 0 ]]; then
+    '"$bash_shims
   else
-    # As https://mise.run/zsh does: an empty line, then the activation.
-    line="eval \"\$($(mise_word absolute) activate zsh)\" # added by https://github.com/omergoktas/mise-setup"
-    printf '\n%s\n' "$line" >>"$zshrc"
-    say "added to $(show "$zshrc"): $line"
+    $bash_activate
   fi
-  add_line "$HOME/.zshenv" "$data_line"
-  add_line "$HOME/.zshenv" "$cache_line"
-  add_line "$HOME/.zprofile" "eval \"\$($(mise_word tilde) activate zsh --shims)\""
+fi"
+
+  zprofile_block="# mise: its shims, for every login shell but a terminal
+[[ -o interactive && -t 0 ]] || $zsh_shims"
+
+  zshrc_block="# mise, added by https://github.com/omergoktas/mise-setup: a terminal gets
+# mise's activation; a shell with no terminal that skipped ~/.zprofile gets
+# mise's shims.
+if [[ -t 0 ]]; then
+  $zsh_activate
+elif [[ ! -o login ]]; then
+  $zsh_shims
+fi"
 }
 
-# Linux: the activation at the end of ~/.bashrc, for interactive shells
-# alone, and the two folder variables and the shims line in the profile file
-# a login bash reads, the first of ~/.bash_profile, ~/.bash_login and
-# ~/.profile that exists; when none does, a new ~/.bash_profile that also
-# loads ~/.bashrc.
+# macOS: the folder variables in ~/.zshenv, which every zsh reads first; mise's
+# shims in ~/.zprofile, for a login shell with no terminal, such as the one VS
+# Code starts; and in ~/.zshrc mise's activation for a terminal, or the shims
+# for a shell with no terminal that read no ~/.zprofile. A program started
+# from the Dock reads none of these files, and a command run over SSH reads
+# ~/.zshenv alone.
+#
+# ZDOTDIR moves zsh's files: zsh reads ~/.zshenv first and, when that file
+# sets ZDOTDIR, as is usual, .zprofile and .zshrc from that folder. So those
+# two follow ZDOTDIR here, as a shell this script runs from has it, and
+# .zshenv stays in the home folder. A ZDOTDIR set but empty makes zsh read no
+# file of the user's at all, so then the home folder takes them all.
+setup_zsh() {
+  zdot="${ZDOTDIR:-$HOME}"
+  add_block "$HOME/.zshenv" "$vars_block" "mise's folder variables"
+  add_block "$zdot/.zprofile" "$zprofile_block" "mise's shims line"
+  add_block "$zdot/.zshrc" "$zshrc_block" "mise's activation"
+}
+
+# Linux: in ~/.bashrc a block at the top and one at the end; in the profile
+# file a login bash reads, the first of ~/.bash_profile, ~/.bash_login and
+# ~/.profile that exists, the folder variables at the top and a block at the
+# end. When none of the three exists, a new ~/.bash_profile that also loads
+# ~/.bashrc.
+#
+# A command run over SSH starts a bash that is neither interactive nor a
+# login shell and reads ~/.bashrc alone, where the distribution builds bash
+# so, as Debian, Ubuntu, Fedora and Rocky do; Arch's bash reads no file for
+# it. The top block of ~/.bashrc activates mise there, before Debian's and
+# Ubuntu's ~/.bashrc stop early in a shell that is not interactive, and puts
+# the shims on PATH in every other shell, so the rest of ~/.bashrc finds
+# mise's tools. The bottom block activates mise in a terminal after the
+# distribution's own PATH lines, such as Rocky's, and a login shell gets the
+# activation or the shims at the end of the profile file, after the
+# distribution's lines there.
 setup_bash() {
-  mise="$(mise_word tilde)"
-  add_line "$HOME/.bashrc" "if [[ \$- == *i* ]]; then eval \"\$($mise activate bash)\"; fi"
-  shims_line="eval \"\$($mise activate bash --shims)\""
+  prepend_block "$HOME/.bashrc" "$bashrc_top_block" "mise's folder variables and its lines for commands run over SSH"
+  add_block "$HOME/.bashrc" "$bashrc_bottom_block" "mise's lines for terminals"
   profile=""
   for p in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
     if [ -f "$p" ]; then
@@ -266,12 +399,11 @@ setup_bash() {
     fi
   done
   if [ -z "$profile" ]; then
-    printf '%s\n' "$data_line" "$cache_line" "$shims_line" '[ -f ~/.bashrc ] && . ~/.bashrc' >"$HOME/.bash_profile"
-    say "created ~/.bash_profile with the folder variables, the shims line and a line that loads ~/.bashrc"
+    printf '%s\n\n%s\n\n%s\n' "$vars_block" '[ -f ~/.bashrc ] && . ~/.bashrc' "$profile_block" >"$HOME/.bash_profile"
+    say "created ~/.bash_profile with mise's folder variables, a line that loads ~/.bashrc and mise's lines for login shells"
   else
-    add_line "$profile" "$data_line"
-    add_line "$profile" "$cache_line"
-    add_line "$profile" "$shims_line"
+    prepend_block "$profile" "$vars_block" "mise's folder variables"
+    add_block "$profile" "$profile_block" "mise's lines for login shells"
   fi
 }
 
@@ -279,7 +411,7 @@ setup_bash() {
 # files, but between steps it reads two files that GITHUB_PATH and GITHUB_ENV
 # name: each line of the first goes in front of PATH, and each NAME=value line
 # of the second into the environment. So in a GitHub Actions job the folders
-# that mise's shims line puts on PATH, and the two folder variables, also go
+# that mise's shims line puts on PATH, and the three folder variables, also go
 # there, for the job's later steps. Anywhere else this does nothing.
 setup_github_actions() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
@@ -288,13 +420,14 @@ setup_github_actions() {
     # PATH has it already, as on GitHub's macOS runners, and then the rest of
     # what that line adds. GitHub puts the last line first.
     add_line "$GITHUB_PATH" "$(dirname "$install_path")"
-    MISE_DATA_DIR="$HOME/.local/share/mise" "$install_path" activate bash --shims |
+    "$install_path" activate bash --shims |
       sed -n 's/^export PATH="\(.*\):\$PATH"$/\1/p' |
       while IFS= read -r dir; do add_line "$GITHUB_PATH" "$dir"; done
   fi
   if [ -n "${GITHUB_ENV:-}" ]; then
-    add_line "$GITHUB_ENV" "MISE_DATA_DIR=$HOME/.local/share/mise"
-    add_line "$GITHUB_ENV" "MISE_CACHE_DIR=$HOME/.cache/mise"
+    add_line "$GITHUB_ENV" "MISE_DATA_DIR=$MISE_DATA_DIR"
+    add_line "$GITHUB_ENV" "MISE_CACHE_DIR=$MISE_CACHE_DIR"
+    add_line "$GITHUB_ENV" "MISE_SHIMS_DIR=$MISE_SHIMS_DIR"
   fi
 }
 
@@ -303,7 +436,11 @@ setup_github_actions() {
 # `mise bootstrap` there. mise downloads and unpacks GitHub's archive of it
 # itself, as a tool of its http backend, with GITHUB_TOKEN for a private
 # repository, so no git or tar is needed. It does so in throwaway folders, so
-# nothing of it stays among mise's tools and a later run downloads it anew.
+# nothing of it stays among mise's tools and a later run downloads it anew. A
+# throwaway shims folder is among them: an install makes the shims folder hold
+# the shims of the data folder's tools alone and deletes every other shim, so
+# with the real shims folder, which MISE_SHIMS_DIR or a shims_dir setting of
+# mise's names whatever the data folder, it would delete every real shim.
 fetch_project() {
   repo="${MISE_SETUP_PROJECT%%@*}"
   ref=""
@@ -324,12 +461,14 @@ fetch_project() {
   fi
   tool="http:mise-setup-project[url=$url,format=tar.gz]@$(printf '%s' "${ref:-default}" | tr '/' '-')"
   tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
   say "downloading $repo${ref:+ at $ref} into $(pwd)"
-  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" \
+  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" MISE_SHIMS_DIR="$tmp/shims" \
     "$install_path" install -q "$tool" || fail "could not download $repo${ref:+ at $ref}; for a private repository, set GITHUB_TOKEN"
-  source_dir="$(MISE_DATA_DIR="$tmp/data" "$install_path" where "$tool")" || fail "mise did not say where it put $repo"
+  source_dir="$(MISE_DATA_DIR="$tmp/data" MISE_SHIMS_DIR="$tmp/shims" "$install_path" where "$tool")" || fail "mise did not say where it put $repo"
   cp -R "$source_dir/." .
   rm -rf "$tmp"
+  trap - EXIT
   say "running mise bootstrap in $(pwd)"
   MISE_TRUSTED_CONFIG_PATHS="$(pwd)" "$install_path" bootstrap --yes
 }
@@ -363,6 +502,14 @@ setup_windows() {
 [ "$(get_os)" != windows ] || setup_windows
 install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}"
 install_mise
+make_blocks
+# The folders the startup files give every later shell, for this run's own
+# mise calls too. Without them, the project's `mise bootstrap` would put its
+# shims in mise's default folder, ~/.local/share/mise/shims, where no PATH
+# looks, and on macOS its cache in ~/Library/Caches/mise.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-$HOME/.local/share/mise}"
+export MISE_CACHE_DIR="${MISE_CACHE_DIR:-$HOME/.cache/mise}"
+export MISE_SHIMS_DIR="${MISE_SHIMS_DIR:-$MISE_DATA_DIR/bin}"
 if [ ! -d "$HOME" ]; then
   say "skipped the shell's startup files: $HOME is not a folder"
 elif [ "$(get_os)" = macos ]; then

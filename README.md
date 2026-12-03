@@ -49,13 +49,44 @@ The job's later steps then find mise on their own.
 ## What it does
 
 1. Downloads mise from its GitHub release and checks it against the release's checksums. It needs only `curl` and the basic commands every system has, so it also runs in a bare container.
-2. Sets `MISE_DATA_DIR` to `~/.local/share/mise` and `MISE_CACHE_DIR` to `~/.cache/mise`, so mise uses the same folders on every system.
-3. Makes the shell load mise:
-   - macOS: `~/.zshenv`, `~/.zprofile` and `~/.zshrc`.
-   - Linux: `~/.bashrc`, for interactive shells, and the profile file a login bash reads.
-   - Windows: the user `Path`, the PowerShell profile, and niubash's `~\.niubashrc` and `~\.bash_profile`.
+2. Sets `MISE_DATA_DIR` to `~/.local/share/mise`, `MISE_CACHE_DIR` to `~/.cache/mise` and `MISE_SHIMS_DIR` to `~/.local/share/mise/bin`, so mise uses the same folders on every system. mise names its shims folder `shims`; `bin` lets a program that looks for `bin/bash` beside the `git` it finds, as Claude Code on Windows does, find mise's `bash` shim. A `shims_dir` setting in a mise file loses to the variable. On macOS and Linux, a value a variable has already, such as one a test sets, stays.
+3. Makes the shell load mise. A terminal you type in gets mise's activation, which puts the tools of the folder you are in on `PATH` and follows every `cd`. Every other shell, such as one an app starts, or the one VS Code starts to read your environment, gets mise's shims, which run the version that the folder of each call names:
+   - macOS: the variables in `~/.zshenv`, the shims in `~/.zprofile` and the activation in `~/.zshrc`. A program started from the Dock reads none of these files, and a command run over SSH reads `~/.zshenv` alone.
+   - Linux: the variables and a block at the top of `~/.bashrc`, which activates mise in a command run over SSH and puts the shims on `PATH` for the rest of the file in every other shell; a block at its end, which activates mise in a terminal; and the variables at the top and a block at the end of the profile file a login bash reads, the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, or a new `~/.bash_profile`. On Arch, and on distributions that keep its bash, a command run over SSH reads no startup file at all, since Arch builds bash without `SSH_SOURCE_BASHRC`, so name mise by its path there, as in `ssh host '~/.local/bin/mise run build'`.
+   - Windows: the variables and the front of the user `Path` in the user environment, which every program gets, the PowerShell profile, and `~\.bashrc`. niubash reads `~\.bashrc` directly (in interactive and login shells from 1.5.1 on) only with `NIU_RC_POLICY=bashrc-fallback` in its environment, such as from a mise file's `[env]`, and no `~\.niubashrc`; by default it reads `~\.niubashrc` alone. Git for Windows creates its own `~\.bash_profile` loading `~\.bashrc` if no profile file exists. Programs that do not start from a shell find the system `Path`'s folders, such as `System32`'s, before the user's.
 4. In a GitHub Actions job, also puts the same folders and variables into the files GitHub reads between steps, `GITHUB_PATH` and `GITHUB_ENV`, so the job's later steps find mise. Nowhere else.
 5. With `MISE_SETUP_PROJECT`, downloads the project with mise itself, so no git is needed, and runs `mise bootstrap` in it.
+
+## What each shell gets
+
+A quick summary of which shells and programs get full activation, shims only, or no mise at all. **Activation** runs `mise activate`, putting the active folder's tool directories first on `PATH` (with the shims directory right behind them), loading `[env]` into the shell, and updating on every `cd`. **Shims** puts only the shims directory on `PATH`; the calling shell or app does not get `[env]` itself, while each tool started through a shim does.
+
+### Linux
+
+| Use case | Gets |
+| --- | --- |
+| Terminal tab, interactive SSH login (`ssh host`) | **Activation** (`~/.bashrc.d` gets shims first) |
+| Non-interactive SSH command on Debian, Ubuntu, Fedora, Rocky (`ssh host 'cd repo && cmd'`) | **Activation** (runs twice on distros whose `~/.bashrc` does not return early, ~40 ms) |
+| Non-interactive SSH command on Arch and Arch-based distros (`ssh host 'cmd'`) | **No mise** (bash skips `~/.bashrc`; call `~/.local/bin/mise` or wrap in `bash -lc`) |
+| GNOME desktop apps, `bash -lc`, IDE environment checks (`bash -ilc` without a terminal), `bash -ic` without a terminal, `dash -l` | **Shims** |
+| Non-GNOME Wayland desktops (KDE, Sway, Hyprland) and `systemd --user` services | **No mise** (they do not read login shell profiles) |
+
+### macOS
+
+| Use case | Gets |
+| --- | --- |
+| Terminal tab, interactive SSH login (`ssh mac`), interactive `zsh -i` with a terminal | **Activation** |
+| IDE environment checks (`zsh -ilc` without a terminal, such as VS Code started from the Dock), `zsh -lc`, `zsh -ic` without a terminal | **Shims** |
+| Apps started from the Dock (unless they spawn a login shell themselves) | **No mise** |
+| Non-interactive SSH command (`ssh mac 'cmd'`), plain `zsh -c` script | **No mise** (folder variables from `~/.zshenv` only) |
+
+### Windows
+
+| Use case | Gets |
+| --- | --- |
+| PowerShell window, interactive niubash (`bash -i`, `bash -l -i`, with `NIU_RC_POLICY=bashrc-fallback` and no `~\.niubashrc`) | **Activation** (mise ahead of `System32`) |
+| Git Bash window (`bash -l -i`) | **Activation** (Git for Windows creates `~\.bash_profile` if no profile file exists; a pre-existing `~\.profile` that does not load `~\.bashrc` skips it) |
+| GUI apps, `cmd.exe`, non-interactive bash (`bash -c`, `bash -l -c`), non-interactive SSH commands | **Shims** (from the user `Path`, behind the system `Path` such as `System32`) |
 
 ## License
 
