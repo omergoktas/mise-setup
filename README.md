@@ -73,7 +73,7 @@ $env:GITHUB_TOKEN = 'ghp_...'
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-In a GitHub Actions workflow, the same command installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`:
+In a GitHub Actions workflow, pin `mise-setup` to a full commit SHA rather than `master`; the same command installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`:
 
 ```yaml
 env:
@@ -84,7 +84,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
+      - run: curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/a8b784c604a69ccdf3f1581c0bca7bef997352f4/setup.sh | sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: mise run build
