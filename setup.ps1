@@ -7,18 +7,18 @@
 #
 #   irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 #
-# It sets MISE_DATA_DIR, MISE_CACHE_DIR and MISE_SHIMS_DIR in the user
-# environment, downloads mise's release zip from GitHub, checks it against
-# that release's SHASUMS256.txt, puts mise.exe and mise-shim.exe in
-# ~\.local\bin, puts that folder and mise's shims folder first on the user
-# Path, adds mise's activation to the PowerShell profile and to ~\.bashrc,
-# and lets the current user run their own scripts. Running it again changes
-# nothing that is already in place.
+# It sets MISE_DATA_DIR (~\.local\share\mise), MISE_CACHE_DIR (~\.cache\mise)
+# and MISE_SHIMS_DIR (~\.local\share\mise\bin) in the user environment,
+# downloads mise's release zip from GitHub, checks it against that release's
+# SHASUMS256.txt, puts mise.exe and mise-shim.exe in ~\.local\bin (fixed
+# locations; MISE_INSTALL_PATH is not used), puts that folder and mise's shims
+# folder first on the user Path, adds mise's activation to the PowerShell
+# profile and to ~\.bashrc, and lets the current user run their own scripts.
+# Running it again changes nothing that is already in place.
 #
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
-#   MISE_INSTALL_PATH  path of mise.exe (default: ~\.local\bin\mise.exe)
 #   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
 #                      @branch or @commit, to download into the current folder,
 #                      which must be empty, and to run `mise bootstrap` in
@@ -344,12 +344,7 @@
   $changed = (Set-UserVariable 'MISE_CACHE_DIR' "$homeDir\.cache\mise") -or $changed
   $changed = (Set-UserVariable 'MISE_SHIMS_DIR' $shimsDir) -or $changed
 
-  $installPath = $env:MISE_INSTALL_PATH
-  if (-not $installPath) { $installPath = Join-Path $homeDir '.local\bin\mise.exe' }
-  $installPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installPath)
-  if (Test-Path -LiteralPath $installPath -PathType Container) {
-    Fail "MISE_INSTALL_PATH '$installPath' is a folder; set it to a file path, such as '$(Join-Path $installPath 'mise.exe')'"
-  }
+  $installPath = Join-Path $homeDir '.local\bin\mise.exe'
   Install-Mise $installPath
 
   # mise's folder and its shims folder first on the user Path, so every

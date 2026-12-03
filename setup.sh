@@ -10,7 +10,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
 #
 # It downloads mise's plain binary from the release on GitHub, checks it
-# against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise.
+# against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise,
+# with data in ~/.local/share/mise, cache in ~/.cache/mise and shims in
+# ~/.local/share/mise/bin (fixed locations; MISE_INSTALL_PATH is not used).
 # Then it adds mise's lines to zsh's startup files on macOS and to bash's on
 # Linux. It needs only curl, sha256sum or shasum, grep, sed and coreutils, so
 # it runs in a bare Rocky Linux container too. Running it again changes
@@ -19,8 +21,6 @@
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one
-#   MISE_INSTALL_PATH  path of the mise program (default: ~/.local/bin/mise,
-#                      and setup.ps1's ~\.local\bin\mise.exe on Windows)
 #   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
 #                      @branch or @commit, to download into the current folder,
 #                      which must be empty, and to run `mise bootstrap` in
@@ -154,10 +154,6 @@ install_mise() {
   os="$(get_os)"
   arch="$(get_arch)"
 
-  if [ -d "$install_path" ]; then
-    fail "MISE_INSTALL_PATH '$install_path' is a folder; set it to a file path, such as '$install_path/mise'"
-  fi
-
   existing="$(installed_version "$install_path")"
   if [ -n "$existing" ] && [ "$existing" = "$version" ]; then
     say "mise $version is already installed in $install_path"
@@ -262,20 +258,6 @@ prepend_block() {
   say "added $3 at the top of $(show "$1")"
 }
 
-# Prints the mise program as the shell lines name it: ~/.local/bin/mise in
-# the default place, else the path itself, in single quotes when it holds
-# anything but letters, digits and ./_-.
-mise_word() {
-  if [ "$install_path" = "$HOME/.local/bin/mise" ]; then
-    echo '~/.local/bin/mise'
-    return 0
-  fi
-  case "$install_path" in
-  *[!A-Za-z0-9./_-]*) printf "'%s'\n" "$(printf '%s' "$install_path" | sed "s/'/'\\\\''/g")" ;;
-  *) echo "$install_path" ;;
-  esac
-}
-
 # The text this script writes into the shells' startup files. The rule behind
 # it: a shell a person types into, interactive with a terminal on its
 # standard input, gets mise's activation, which puts the folders of the
@@ -295,7 +277,7 @@ mise_word() {
 # Code on Windows does, find mise's bash shim there. A shims_dir setting of
 # mise's loses to the variable.
 make_blocks() {
-  mise="$(mise_word)"
+  mise='~/.local/bin/mise'
   bash_activate="eval \"\$($mise activate bash)\""
   bash_shims="eval \"\$($mise activate bash --shims)\""
   zsh_activate="eval \"\$($mise activate zsh)\""
@@ -480,11 +462,6 @@ fetch_project() {
 setup_windows() {
   powershell="$(command -v powershell.exe || true)"
   [ -n "$powershell" ] || fail "setting up Windows needs powershell.exe, and it is not on PATH"
-  # setup.ps1 takes a Windows path, C:\Users\me, where Git Bash writes /c/Users/me.
-  if [ -n "${MISE_INSTALL_PATH:-}" ]; then
-    MISE_INSTALL_PATH="$(cygpath -w "$MISE_INSTALL_PATH")"
-    export MISE_INSTALL_PATH
-  fi
   # Piped in, as by `curl ... | sh`, $0 is the shell, so the copy beside it
   # counts only when this script is itself a file named setup.sh.
   ps1=""
@@ -500,16 +477,16 @@ setup_windows() {
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
 [ "$(get_os)" != windows ] || setup_windows
-install_path="${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}"
+install_path="$HOME/.local/bin/mise"
 install_mise
 make_blocks
-# The folders the startup files give every later shell, for this run's own
-# mise calls too. Without them, the project's `mise bootstrap` would put its
+# The fixed folders this script sets up, for this run's own mise calls and
+# GITHUB_ENV too. Without them, the project's `mise bootstrap` would put its
 # shims in mise's default folder, ~/.local/share/mise/shims, where no PATH
 # looks, and on macOS its cache in ~/Library/Caches/mise.
-export MISE_DATA_DIR="${MISE_DATA_DIR:-$HOME/.local/share/mise}"
-export MISE_CACHE_DIR="${MISE_CACHE_DIR:-$HOME/.cache/mise}"
-export MISE_SHIMS_DIR="${MISE_SHIMS_DIR:-$MISE_DATA_DIR/bin}"
+export MISE_DATA_DIR="$HOME/.local/share/mise"
+export MISE_CACHE_DIR="$HOME/.cache/mise"
+export MISE_SHIMS_DIR="$MISE_DATA_DIR/bin"
 if [ ! -d "$HOME" ]; then
   say "skipped the shell's startup files: $HOME is not a folder"
 elif [ "$(get_os)" = macos ]; then

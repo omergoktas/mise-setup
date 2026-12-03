@@ -23,7 +23,6 @@ On Windows, `setup.sh` in Git Bash runs `setup.ps1` with the same options, so bo
 Set any of these before the command, such as `MISE_VERSION=2026.11.10 sh` in place of `sh`, or `$env:MISE_VERSION = '2026.11.10'` first on Windows:
 
 - `MISE_VERSION`: the mise release to install. The newest one by default.
-- `MISE_INSTALL_PATH`: where mise goes. `~/.local/bin/mise` by default.
 - `MISE_SETUP_PROJECT`: a GitHub repository to download into the current folder, which must be empty, and to run `mise bootstrap` in, written `owner/name`, or `owner/name@<branch or commit>`.
 - `GITHUB_TOKEN`: a GitHub token, for a private `MISE_SETUP_PROJECT`. With it the project comes through GitHub's API; without it, from the website's archive, which has no limit on requests without a token.
 
@@ -46,10 +45,25 @@ jobs:
 
 The job's later steps then find mise on their own.
 
+## Locations
+
+Unlike mise's own install scripts and per-OS defaults, `mise-setup` installs into one fixed layout on macOS, Linux, and Windows so every machine uses the same paths (so `MISE_INSTALL_PATH` and install-time overrides for the folders below are not supported):
+
+| What | mise-setup (all platforms) | Upstream mise default |
+| --- | --- | --- |
+| `mise` binary (`mise.exe` + `mise-shim.exe` on Windows) | `~/.local/bin/mise` (`~\.local\bin\mise.exe`) | `~/.local/bin/mise` via `mise.run` (configurable with `MISE_INSTALL_PATH`); varies by Windows installer |
+| Data / installed tools (`MISE_DATA_DIR`) | `~/.local/share/mise` (`~\.local\share\mise`) | `~/.local/share/mise` on macOS/Linux; `%LOCALAPPDATA%\mise` on Windows |
+| Cache (`MISE_CACHE_DIR`) | `~/.cache/mise` (`~\.cache\mise`) | `~/Library/Caches/mise` on macOS; `~/.cache/mise` on Linux; `%TEMP%\mise` on Windows |
+| Shims (`MISE_SHIMS_DIR`) | `~/.local/share/mise/bin` (`~\.local\share\mise\bin`) | `<MISE_DATA_DIR>/shims` |
+| State (left at default) | `~/.local/state/mise` (`~\.local\state\mise`) | `~/.local/state/mise` on all platforms |
+| Config (left at default) | `~/.config/mise` (`~\.config\mise`) | `~/.config/mise` on all platforms |
+
+Why `bin` instead of `shims`: programs that look for `bin/bash` beside the `git` they find (such as Claude Code on Windows) find mise's `bash` shim there. Because `MISE_SHIMS_DIR` is set in the environment, it outranks any `shims_dir` setting in a mise config file. On macOS and Linux, the shell startup files write `${VAR:-default}`, so a one-off runtime override (such as in a test) still works.
+
 ## What it does
 
 1. Downloads mise from its GitHub release and checks it against the release's checksums. It needs only `curl` and the basic commands every system has, so it also runs in a bare container.
-2. Sets `MISE_DATA_DIR` to `~/.local/share/mise`, `MISE_CACHE_DIR` to `~/.cache/mise` and `MISE_SHIMS_DIR` to `~/.local/share/mise/bin`, so mise uses the same folders on every system. mise names its shims folder `shims`; `bin` lets a program that looks for `bin/bash` beside the `git` it finds, as Claude Code on Windows does, find mise's `bash` shim. A `shims_dir` setting in a mise file loses to the variable. On macOS and Linux, a value a variable has already, such as one a test sets, stays.
+2. Sets `MISE_DATA_DIR`, `MISE_CACHE_DIR`, and `MISE_SHIMS_DIR` to the fixed folders in [Locations](#locations).
 3. Makes the shell load mise. A terminal you type in gets mise's activation, which puts the tools of the folder you are in on `PATH` and follows every `cd`. Every other shell, such as one an app starts, or the one VS Code starts to read your environment, gets mise's shims, which run the version that the folder of each call names:
    - macOS: the variables in `~/.zshenv`, the shims in `~/.zprofile` and the activation in `~/.zshrc`. A program started from the Dock reads none of these files, and a command run over SSH reads `~/.zshenv` alone.
    - Linux: the variables and a block at the top of `~/.bashrc`, which activates mise in a command run over SSH and puts the shims on `PATH` for the rest of the file in every other shell; a block at its end, which activates mise in a terminal; and the variables at the top and a block at the end of the profile file a login bash reads, the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, or a new `~/.bash_profile`. On Arch, and on distributions that keep its bash, a command run over SSH reads no startup file at all, since Arch builds bash without `SSH_SOURCE_BASHRC`, so name mise by its path there, as in `ssh host '~/.local/bin/mise run build'`.
