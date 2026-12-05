@@ -88,6 +88,19 @@ shasum_cmd() {
   fi
 }
 
+# Runs curl with the arguments given and tries again up to three more times
+# after any error, 1, 2 and 4 seconds apart, since GitHub now and then answers
+# with a passing error, such as status 618. A curl older than 7.71 lacks
+# --retry-all-errors, and its --retry covers network errors and statuses 408,
+# 429 and 5xx alone.
+fetch() {
+  if curl --retry-all-errors --version >/dev/null 2>&1; then
+    curl --retry 3 --retry-all-errors "$@"
+  else
+    curl --retry 3 "$@"
+  fi
+}
+
 # Succeeds when $1 looks like a release version, such as 2026.11.10.
 is_version() {
   case "$1" in
@@ -118,7 +131,7 @@ resolve_version() {
   if [ -n "${MISE_VERSION:-}" ]; then
     version="${MISE_VERSION#v}"
   else
-    url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jdx/mise/releases/latest)" ||
+    url="$(fetch -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jdx/mise/releases/latest)" ||
       fail "could not find mise's newest release on GitHub"
     version="${url##*/tag/v}"
   fi
@@ -176,11 +189,11 @@ install_mise() {
   trap 'rm -rf "$work"' EXIT
 
   say "downloading $asset"
-  curl -fsSL -o "$work/SHASUMS256.txt" "$base/SHASUMS256.txt" ||
+  fetch -fsSL -o "$work/SHASUMS256.txt" "$base/SHASUMS256.txt" ||
     fail "could not download the checksums of mise $version"
   expected="$(listed_checksum "$work/SHASUMS256.txt" "$asset")"
   [ -n "$expected" ] || fail "mise $version lists no checksum for $asset, refusing to install it unchecked"
-  curl -fsSL -o "$work/download" "$base/$asset" || fail "could not download $base/$asset"
+  fetch -fsSL -o "$work/download" "$base/$asset" || fail "could not download $base/$asset"
 
   actual="$($(shasum_cmd) "$work/download")"
   actual="${actual%% *}"

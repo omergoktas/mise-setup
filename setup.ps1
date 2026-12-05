@@ -89,8 +89,22 @@
     }
   }
 
+  # Runs Invoke-WebRequest with the parameters given and tries again up to
+  # three more times after any error, 1, 2 and 4 seconds apart, since GitHub
+  # now and then answers with a passing error, such as status 618. Windows
+  # PowerShell 5.1 has no retry option of its own.
+  function Invoke-Download([hashtable] $Params) {
+    for ($try = 1; ; $try++) {
+      try { return Invoke-WebRequest -UseBasicParsing @Params }
+      catch {
+        if ($try -ge 4) { throw }
+        Start-Sleep -Seconds ([int][math]::Pow(2, $try - 1))
+      }
+    }
+  }
+
   function Get-Text([string] $Url) {
-    $content = (Invoke-WebRequest -UseBasicParsing -Uri $Url).Content
+    $content = (Invoke-Download @{ Uri = $Url }).Content
     # GitHub serves release files as binary data, which comes back as bytes.
     if ($content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($content) }
     return [string]$content
@@ -104,7 +118,7 @@
       $version = $env:MISE_VERSION.TrimStart('v')
     } else {
       try {
-        $response = Invoke-WebRequest -UseBasicParsing -Method Head -Uri 'https://github.com/jdx/mise/releases/latest'
+        $response = Invoke-Download @{ Method = 'Head'; Uri = 'https://github.com/jdx/mise/releases/latest' }
       } catch { Fail "could not find mise's newest release on GitHub: $_" }
       # Windows PowerShell 5.1 keeps the address it ended at in ResponseUri,
       # PowerShell 7 in RequestMessage.
@@ -207,7 +221,7 @@
 
       Say "downloading $asset"
       $zip = Join-Path $work $asset
-      try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $zip } catch { Fail "could not download $base/${asset}: $_" }
+      try { Invoke-Download @{ Uri = "$base/$asset"; OutFile = $zip } | Out-Null } catch { Fail "could not download $base/${asset}: $_" }
       $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
       if ($actual -ne $expected.ToUpperInvariant()) { Fail "checksum mismatch for ${asset}: expected $($expected.ToUpperInvariant()), got $actual" }
 
