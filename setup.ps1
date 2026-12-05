@@ -18,7 +18,13 @@
 #
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
-#                      instead of the newest one
+#                      instead of the newest one that is old enough
+#   MISE_MINIMUM_RELEASE_AGE
+#                      how old the newest release must be to be installed
+#                      when MISE_VERSION is not set, as a whole number with s,
+#                      m, h, d or w, such as 24h, the default;
+#                      MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE comes first when
+#                      set, as in mise's own install script and self-update
 #   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
 #                      @branch or @commit, to install into ~\.config\mise (which
 #                      must be absent or empty), run `mise bootstrap` for, and
@@ -92,10 +98,14 @@
   # Runs Invoke-WebRequest with the parameters given and tries again up to
   # three more times after any error, 1, 2 and 4 seconds apart, since GitHub
   # now and then answers with a passing error, such as status 618. Windows
-  # PowerShell 5.1 has no retry option of its own.
+  # PowerShell 5.1 has no retry option of its own. An answer that takes
+  # longer than 30 seconds to begin counts as such an error, so a stalled
+  # connection is tried again instead of holding the setup up; -TimeoutSec
+  # limits only the wait for the answer, never the download itself, in
+  # Windows PowerShell 5.1 and PowerShell 7 alike.
   function Invoke-Download([hashtable] $Params) {
     for ($try = 1; ; $try++) {
-      try { return Invoke-WebRequest -UseBasicParsing @Params }
+      try { return Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 @Params }
       catch {
         if ($try -ge 4) { throw }
         Start-Sleep -Seconds ([int][math]::Pow(2, $try - 1))
@@ -111,23 +121,41 @@
   }
 
   # Returns the version to install: MISE_VERSION without its leading "v", or
-  # else the newest release, read from where GitHub's "latest" page redirects.
-  # The newest release is GitHub's newest.
+  # else the newest release that came out at least the minimum release age
+  # ago, 24 hours by default, as mise's own install script picks it, so a
+  # release that turns out broken in its first day never reaches a new
+  # machine. mise's site lists every release with the time it came out, one
+  # line of "v<version><tab><Unix time>" each, in releases.tsv.
   function Resolve-Version {
     if ($env:MISE_VERSION) {
       $version = $env:MISE_VERSION.TrimStart('v')
-    } else {
-      try {
-        $response = Invoke-Download @{ Method = 'Head'; Uri = 'https://github.com/jdx/mise/releases/latest' }
-      } catch { Fail "could not find mise's newest release on GitHub: $_" }
-      # Windows PowerShell 5.1 keeps the address it ended at in ResponseUri,
-      # PowerShell 7 in RequestMessage.
-      $base = $response.BaseResponse
-      $url = if ($base.PSObject.Properties['ResponseUri']) { [string]$base.ResponseUri } else { [string]$base.RequestMessage.RequestUri }
-      $version = ($url -split '/tag/v')[-1]
+      if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "not a mise version: $version" }
+      return $version
     }
-    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "not a mise version: $version" }
-    return $version
+    $age = $env:MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE
+    if (-not $age) { $age = $env:MISE_MINIMUM_RELEASE_AGE }
+    if (-not $age) { $age = '24h' }
+    if ($age -notmatch '^([0-9]+)([smhdw])$') {
+      Fail "not a minimum release age: $age (write a whole number with s, m, h, d or w, such as 24h)"
+    }
+    $seconds = [int64]$Matches[1] * @{ s = 1; m = 60; h = 3600; d = 86400; w = 604800 }[$Matches[2]]
+    $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $seconds
+    $index = $null
+    try { $index = Get-Text 'https://mise.jdx.dev/releases.tsv' } catch { Fail "could not download mise's list of releases, https://mise.jdx.dev/releases.tsv: $_" }
+    $newest = $null
+    foreach ($line in ($index -split "`r?`n")) {
+      if (-not $line.Trim()) { continue }
+      $fields = $line -split "`t"
+      if ($fields.Count -ne 2 -or $fields[0] -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
+        Fail "mise's list of releases holds a line that names no version: $line"
+      }
+      $version = $Matches[1]
+      if ($fields[1] -notmatch '^[0-9]+$') { Fail "mise's list of releases gives no time for v$version" }
+      if ([int64]$fields[1] -le $cutoff -and ($null -eq $newest -or [version]$version -gt [version]$newest)) { $newest = $version }
+    }
+    if (-not $newest) { Fail "no mise release is $age old yet; set MISE_VERSION, or a shorter MISE_MINIMUM_RELEASE_AGE" }
+    Say "mise $newest is the newest release that is at least $age old"
+    return $newest
   }
 
   function Get-InstalledVersion([string] $Exe) {

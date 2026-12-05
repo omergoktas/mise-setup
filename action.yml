@@ -1,0 +1,25 @@
+# mise-setup, https://github.com/omergoktas/mise-setup
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Ömer Göktaş
+
+# Runs this commit's setup.sh, or setup.ps1 on Windows, as a step of a GitHub
+# Actions job, with the step's environment variables, such as MISE_VERSION,
+# MISE_SETUP_PROJECT and GITHUB_TOKEN. GitHub downloads the action before the
+# job starts, so the step downloads no script itself. The scripts' path comes
+# from the GITHUB_ACTION_PATH variable, which names the folder as the step
+# sees it, inside a job container too, where ${{ github.action_path }} may
+# name the runner's own folder instead.
+
+name: mise-setup
+description: Installs mise and makes the job's later steps find it, and can download and bootstrap a project or a global mise config
+author: Ömer Göktaş
+
+runs:
+  using: composite
+  steps:
+    - if: runner.os != 'Windows'
+      shell: sh
+      run: sh "$GITHUB_ACTION_PATH/setup.sh"
+    - if: runner.os == 'Windows'
+      shell: powershell
+      run: '& "$env:GITHUB_ACTION_PATH\setup.ps1"'

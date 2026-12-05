@@ -9,7 +9,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.sh | sh
 #
-# It downloads mise's plain binary from the release on GitHub, checks it
+# It downloads mise from its release on GitHub, as the .tar.gz where tar and
+# gzip are there to unpack it and as the plain binary elsewhere, checks it
 # against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise,
 # with data in ~/.local/share/mise, cache in ~/.cache/mise and shims in
 # ~/.local/share/mise/bin (fixed locations; MISE_INSTALL_PATH is not used).
@@ -20,7 +21,13 @@
 #
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
-#                      instead of the newest one
+#                      instead of the newest one that is old enough
+#   MISE_MINIMUM_RELEASE_AGE
+#                      how old the newest release must be to be installed
+#                      when MISE_VERSION is not set, as a whole number with s,
+#                      m, h, d or w, such as 24h, the default;
+#                      MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE comes first when
+#                      set, as in mise's own install script and self-update
 #   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
 #                      @branch or @commit, to install into ~/.config/mise (which
 #                      must be absent or empty), run `mise bootstrap` for, and
@@ -57,9 +64,7 @@ get_os() {
 get_arch() {
   musl=""
   if type ldd >/dev/null 2>&1; then
-    if [ "${MISE_INSTALL_MUSL-}" = "1" ] || [ "${MISE_INSTALL_MUSL-}" = "true" ]; then
-      musl="-musl"
-    elif [ "$(uname -o 2>/dev/null)" = "Android" ]; then
+    if [ "$(uname -o 2>/dev/null)" = "Android" ]; then
       # Android (Termux) always uses musl.
       musl="-musl"
     elif ldd /bin/ls 2>/dev/null | grep -q 'musl'; then
@@ -67,6 +72,13 @@ get_arch() {
     fi
   fi
   arch="$(uname -m)"
+  # A shell that runs through Rosetta on a Mac with Apple's own processor
+  # reports x86_64, and then mise's ARM64 program is the one that runs
+  # natively. macOS on an Intel processor has no hw.optional.arm64.
+  if [ "$arch" = x86_64 ] && [ "$(uname -s)" = Darwin ] &&
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    arch=arm64
+  fi
   if [ "$arch" = x86_64 ]; then
     echo "x64$musl"
   elif [ "$arch" = aarch64 ] || [ "$arch" = arm64 ]; then
@@ -90,14 +102,16 @@ shasum_cmd() {
 
 # Runs curl with the arguments given and tries again up to three more times
 # after any error, 1, 2 and 4 seconds apart, since GitHub now and then answers
-# with a passing error, such as status 618. A curl older than 7.71 lacks
+# with a passing error, such as status 618. A connection that takes longer
+# than 30 seconds to open counts as such an error, so a stalled one is tried
+# again instead of holding the setup up. A curl older than 7.71 lacks
 # --retry-all-errors, and its --retry covers network errors and statuses 408,
 # 429 and 5xx alone.
 fetch() {
   if curl --retry-all-errors --version >/dev/null 2>&1; then
-    curl --retry 3 --retry-all-errors "$@"
+    curl --connect-timeout 30 --retry 3 --retry-all-errors "$@"
   else
-    curl --retry 3 "$@"
+    curl --connect-timeout 30 --retry 3 "$@"
   fi
 }
 
@@ -124,19 +138,58 @@ version_newer() {
   [ "$3" -gt "$6" ]
 }
 
+# Prints the number of seconds that age $1 stands for: a whole number
+# followed by s, m, h, d or w, such as 24h, as mise's own install script
+# reads it.
+age_seconds() {
+  number="${1%?}"
+  case "$number" in '' | *[!0-9]*) return 1 ;; esac
+  case "$1" in
+  *s) echo "$number" ;;
+  *m) echo $((number * 60)) ;;
+  *h) echo $((number * 3600)) ;;
+  *d) echo $((number * 86400)) ;;
+  *w) echo $((number * 604800)) ;;
+  *) return 1 ;;
+  esac
+}
+
 # Prints the version to install: MISE_VERSION without its leading "v", or
-# else the newest release, read from where GitHub's "latest" page redirects.
-# The newest release is GitHub's newest.
+# else the newest release that came out at least the minimum release age ago,
+# 24 hours by default, as mise's own install script picks it, so a release
+# that turns out broken in its first day never reaches a new machine. mise's
+# site lists every release with the time it came out, one line of
+# "v<version><tab><Unix time>" each, in releases.tsv.
 resolve_version() {
   if [ -n "${MISE_VERSION:-}" ]; then
     version="${MISE_VERSION#v}"
-  else
-    url="$(fetch -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jdx/mise/releases/latest)" ||
-      fail "could not find mise's newest release on GitHub"
-    version="${url##*/tag/v}"
+    is_version "$version" || fail "not a mise version: $version"
+    echo "$version"
+    return 0
   fi
-  is_version "$version" || fail "not a mise version: $version"
-  echo "$version"
+  age="${MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE:-${MISE_MINIMUM_RELEASE_AGE:-24h}}"
+  seconds="$(age_seconds "$age")" ||
+    fail "not a minimum release age: $age (write a whole number with s, m, h, d or w, such as 24h)"
+  cutoff=$(($(date +%s) - seconds))
+  index="$(fetch -fsSL https://mise.jdx.dev/releases.tsv)" ||
+    fail "could not download mise's list of releases, https://mise.jdx.dev/releases.tsv"
+  newest=""
+  while read -r tag time; do
+    [ -n "$tag" ] || continue
+    version="${tag#v}"
+    if [ "$version" = "$tag" ] || ! is_version "$version"; then
+      fail "mise's list of releases holds a line that names no version: $tag"
+    fi
+    case "$time" in '' | *[!0-9]*) fail "mise's list of releases gives no time for $tag" ;; esac
+    if [ "$time" -le "$cutoff" ] && { [ -z "$newest" ] || version_newer "$version" "$newest"; }; then
+      newest="$version"
+    fi
+  done <<EOF
+$index
+EOF
+  [ -n "$newest" ] || fail "no mise release is $age old yet; set MISE_VERSION, or a shorter MISE_MINIMUM_RELEASE_AGE"
+  say "mise $newest is the newest release that is at least $age old" >&2
+  echo "$newest"
 }
 
 installed_version() {
@@ -166,8 +219,10 @@ listed_checksum() {
   return 0
 }
 
-# Installs mise's plain binary, not an archive, so no tar, gzip or zstd is
-# needed.
+# Installs mise from its .tar.gz, a third of the plain binary's size, where
+# tar and gzip are there to unpack it, as on macOS and in every common Linux
+# image, and from the plain binary elsewhere. mise's .tar.zst is smaller still,
+# but its zstd is missing from most Linux images.
 install_mise() {
   version="$(resolve_version)"
   os="$(get_os)"
@@ -184,6 +239,9 @@ install_mise() {
   fi
 
   asset="mise-v${version}-${os}-${arch}"
+  if command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1; then
+    asset="$asset.tar.gz"
+  fi
   base="https://github.com/jdx/mise/releases/download/v${version}"
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
@@ -199,9 +257,22 @@ install_mise() {
   actual="${actual%% *}"
   [ "$actual" = "$expected" ] || fail "checksum mismatch for $asset: expected $expected, got $actual"
 
+  program="$work/download"
+  case "$asset" in
+  *.tar.gz)
+    # The archive holds mise/bin/mise. As root, as in a container, tar would
+    # give its files the owner of the machine that packed them.
+    mkdir "$work/unpacked"
+    tar --no-same-owner -xzf "$work/download" -C "$work/unpacked" ||
+      fail "could not unpack $asset"
+    program="$work/unpacked/mise/bin/mise"
+    [ -f "$program" ] || fail "$asset holds no mise/bin/mise"
+    ;;
+  esac
+
   mkdir -p "$(dirname "$install_path")"
-  chmod 755 "$work/download"
-  mv -f "$work/download" "$install_path"
+  chmod 755 "$program"
+  mv -f "$program" "$install_path"
   rm -rf "$work"
   trap - EXIT
   say "installed mise $version in $install_path"
@@ -625,26 +696,32 @@ setup_windows() {
     'for ($i = 1; ; $i++) { try { $s = irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1; break } catch { if ($i -ge 4) { throw }; Start-Sleep (1 -shl ($i - 1)) } }; $s | iex'
 }
 
-[ -n "${HOME:-}" ] || fail "HOME is not set"
-[ "$(get_os)" != windows ] || setup_windows
-install_path="$HOME/.local/bin/mise"
-install_mise
-make_blocks
-# The fixed folders this script sets up, for this run's own mise calls and
-# GITHUB_ENV too. Without them, the project's `mise bootstrap` would put its
-# shims in mise's default folder, ~/.local/share/mise/shims, where no PATH
-# looks, and on macOS its cache in ~/Library/Caches/mise.
-export MISE_DATA_DIR="$HOME/.local/share/mise"
-export MISE_CACHE_DIR="$HOME/.cache/mise"
-export MISE_SHIMS_DIR="$MISE_DATA_DIR/bin"
-if [ ! -d "$HOME" ]; then
-  say "skipped the shell's startup files: $HOME is not a folder"
-elif [ "$(get_os)" = macos ]; then
-  setup_zsh
-else
-  setup_bash
-fi
-setup_github_actions
-[ -z "${MISE_SETUP_CONFIG:-}" ] || fetch_config
-[ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
-say "done; open a new terminal to use mise"
+# The whole setup, called on the script's last line alone, so a download that
+# breaks off partway, as one piped into sh may, runs nothing at all.
+main() {
+  [ -n "${HOME:-}" ] || fail "HOME is not set"
+  [ "$(get_os)" != windows ] || setup_windows
+  install_path="$HOME/.local/bin/mise"
+  install_mise
+  make_blocks
+  # The fixed folders this script sets up, for this run's own mise calls and
+  # GITHUB_ENV too. Without them, the project's `mise bootstrap` would put
+  # its shims in mise's default folder, ~/.local/share/mise/shims, where no
+  # PATH looks, and on macOS its cache in ~/Library/Caches/mise.
+  export MISE_DATA_DIR="$HOME/.local/share/mise"
+  export MISE_CACHE_DIR="$HOME/.cache/mise"
+  export MISE_SHIMS_DIR="$MISE_DATA_DIR/bin"
+  if [ ! -d "$HOME" ]; then
+    say "skipped the shell's startup files: $HOME is not a folder"
+  elif [ "$(get_os)" = macos ]; then
+    setup_zsh
+  else
+    setup_bash
+  fi
+  setup_github_actions
+  [ -z "${MISE_SETUP_CONFIG:-}" ] || fetch_config
+  [ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
+  say "done; open a new terminal to use mise"
+}
+
+main

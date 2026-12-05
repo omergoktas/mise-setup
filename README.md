@@ -22,7 +22,8 @@ On Windows, `setup.sh` in Git Bash hands off to `setup.ps1` with the same enviro
 
 Set any of these environment variables before `sh` or `iex`:
 
-- `MISE_VERSION`: the mise release to install (such as `2026.11.10` or `v2026.11.10`). The newest release by default.
+- `MISE_VERSION`: the mise release to install (such as `2026.11.10` or `v2026.11.10`). By default, the newest release that is at least `MISE_MINIMUM_RELEASE_AGE` old.
+- `MISE_MINIMUM_RELEASE_AGE`: how old a release must be before it is installed when `MISE_VERSION` is not set, as a whole number with `s`, `m`, `h`, `d` or `w`; `24h` by default, as in mise's own install script, so a release that turns out broken in its first day never reaches a new machine. `MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE` comes first when set, as it does for mise's install script and `mise self-update`. The release times come from mise's own list, `https://mise.jdx.dev/releases.tsv`.
 - `MISE_SETUP_CONFIG`: a GitHub repository (`owner/name` or `owner/name@<branch or commit>`) to install into `~/.config/mise`, which must be absent or empty, and run `mise bootstrap` for. Downloads as a tarball first (so no pre-installed `git` is needed), runs `mise bootstrap` for the global config alone, and then replaces `~/.config/mise` with a real `git` checkout if `git` is available (either installed by your global config or already on the machine).
 - `MISE_SETUP_PROJECT`: a GitHub repository (`owner/name` or `owner/name@<branch or commit>`) to download into the current folder, which must be empty, and run `mise bootstrap` for that project alone (isolated from any global or parent `mise.toml`).
 - `GITHUB_TOKEN`: a GitHub token for a private `MISE_SETUP_CONFIG` or `MISE_SETUP_PROJECT`. With it, downloads use GitHub's API and the `MISE_SETUP_CONFIG` `git clone` authenticates in memory (never writing the token into `.git/config`); without it, downloads use GitHub's archive URL, which has no unauthenticated API rate limit.
@@ -73,7 +74,7 @@ $env:GITHUB_TOKEN = 'ghp_...'
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-In a GitHub Actions workflow, pin `mise-setup` to a full commit SHA rather than `master`; the same command installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`:
+In a GitHub Actions workflow, use `mise-setup` as an action, pinned to a full commit SHA rather than `master`. It runs `setup.sh`, or `setup.ps1` on Windows, with the step's environment variables: it installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`. It works in job containers too:
 
 ```yaml
 env:
@@ -84,7 +85,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: curl -fsSL https://raw.githubusercontent.com/omergoktas/mise-setup/a8b784c604a69ccdf3f1581c0bca7bef997352f4/setup.sh | sh
+      - uses: omergoktas/mise-setup@<full commit SHA> # master
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: mise run build
@@ -107,7 +108,7 @@ Why `bin` instead of `shims`: tools that look for sibling executables in a `bin`
 
 ## What it does
 
-1. Downloads mise from its GitHub release and verifies its SHA-256 against the release's `SHASUMS256.txt`. On macOS and Linux it needs only `curl`, `sha256sum` or `shasum`, and standard POSIX utilities, so it runs in bare containers too.
+1. Downloads mise from its GitHub release and verifies its SHA-256 against the release's `SHASUMS256.txt`: the `.tar.gz` on macOS and Linux where `tar` and `gzip` are installed, the plain binary where they are not, and the `.zip` on Windows. On macOS and Linux it needs only `curl`, `sha256sum` or `shasum`, and standard POSIX utilities, so it runs in bare containers too. On a Mac with Apple silicon it installs the native ARM64 build even from a shell running under Rosetta. Every download is retried up to three more times, and a connection that does not answer within 30 seconds counts as failed.
 2. Sets `MISE_DATA_DIR`, `MISE_CACHE_DIR`, and `MISE_SHIMS_DIR` to the fixed folders in [Locations](#locations).
 3. Makes shells load mise. An interactive terminal gets mise's activation, which puts the current folder's tool directories on `PATH`, loads `[env]`, and updates on every `cd`. Every other shell (such as one an app or editor spawns without a terminal) gets mise's shims, which resolve tool versions per directory:
    - macOS: the folder variables in `~/.zshenv`, the shims in `~/.zprofile`, and activation in `~/.zshrc`. Programs launched from the Dock read none of these files, and non-interactive SSH commands read `~/.zshenv` alone.
