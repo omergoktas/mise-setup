@@ -16,11 +16,17 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-On Windows, `setup.sh` in Git Bash hands off to `setup.ps1` with the same environment variables, so both set the machine up the same way. No sudo or administrator rights are needed. Running it again leaves existing setup untouched. Open a new terminal afterward.
+A GitHub Actions job, on every runner, job containers included, with the [Options](#options) as the step's or the workflow's `env`:
+
+```yaml
+- uses: omergoktas/mise-setup@bcc6af8896bc41a4e5654e81c9bc21640dd88536 # master
+```
+
+On Windows, `setup.sh` in Git Bash hands off to `setup.ps1` with the same environment variables, so both set the machine up the same way, and the action runs `setup.sh`, or `setup.ps1` on Windows. No sudo or administrator rights are needed. Running it again leaves existing setup untouched. Open a new terminal afterward.
 
 ## Options
 
-Set any of these environment variables before `sh` or `iex`:
+Set any of these environment variables before `sh` or `iex`, or in the action's `env`:
 
 - `MISE_VERSION`: the mise release to install (such as `2026.11.10` or `v2026.11.10`). By default, the newest release that is at least `MISE_MINIMUM_RELEASE_AGE` old.
 - `MISE_MINIMUM_RELEASE_AGE`: how old a release must be before it is installed when `MISE_VERSION` is not set, as a whole number with `s`, `m`, `h`, `d` or `w`; `24h` by default, as in mise's own install script, so a release that turns out broken in its first day never reaches a new machine. `MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE` comes first when set, as it does for mise's install script and `mise self-update`. The release times come from mise's own list, `https://mise.jdx.dev/releases.tsv`.
@@ -85,7 +91,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: omergoktas/mise-setup@<full commit SHA> # master
+      - uses: omergoktas/mise-setup@bcc6af8896bc41a4e5654e81c9bc21640dd88536 # master
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: mise run build
