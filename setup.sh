@@ -619,8 +619,10 @@ setup_windows() {
     exec "$powershell" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps1")"
   fi
   say "running setup.ps1 from https://github.com/omergoktas/mise-setup"
+  # Downloads it as fetch() does, trying again up to three more times, 1, 2
+  # and 4 seconds apart, and runs it once it has it.
   exec "$powershell" -NoProfile -ExecutionPolicy Bypass -Command \
-    "irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex"
+    'for ($i = 1; ; $i++) { try { $s = irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1; break } catch { if ($i -ge 4) { throw }; Start-Sleep (1 -shl ($i - 1)) } }; $s | iex'
 }
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
