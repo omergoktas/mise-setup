@@ -19,7 +19,7 @@ irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | i
 A GitHub Actions job, on every runner, job containers included, with the [Options](#options) as the step's or the workflow's `env`:
 
 ```yaml
-- uses: omergoktas/mise-setup@bcc6af8896bc41a4e5654e81c9bc21640dd88536 # master
+- uses: omergoktas/mise-setup@v1.0.0
 ```
 
 On Windows, `setup.sh` in Git Bash hands off to `setup.ps1` with the same environment variables, so both set the machine up the same way, and the action runs `setup.sh`, or `setup.ps1` on Windows. No sudo or administrator rights are needed. Running it again leaves existing setup untouched. Open a new terminal afterward.
@@ -80,7 +80,7 @@ $env:GITHUB_TOKEN = 'ghp_...'
 irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 | iex
 ```
 
-In a GitHub Actions workflow, use `mise-setup` as an action, pinned to a full commit SHA rather than `master`. It runs `setup.sh`, or `setup.ps1` on Windows, with the step's environment variables: it installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`. It works in job containers too:
+In a GitHub Actions workflow, use `mise-setup` as an action at a release, such as `v1.0.0`, never at `master`. A tag can be moved, so for the strictest pin name the release's full commit SHA instead, with the tag as a comment, `omergoktas/mise-setup@<commit> # v1.0.0`, as linters such as zizmor ask. It runs `setup.sh`, or `setup.ps1` on Windows, with the step's environment variables: it installs a pinned mise version, fetches the commit under test, bootstraps it, and exposes mise to subsequent steps via `GITHUB_PATH` and `GITHUB_ENV`. It works in job containers too:
 
 ```yaml
 env:
@@ -91,7 +91,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: omergoktas/mise-setup@bcc6af8896bc41a4e5654e81c9bc21640dd88536 # master
+      - uses: omergoktas/mise-setup@v1.0.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: mise run build
