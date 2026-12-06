@@ -117,7 +117,7 @@ Why `bin` instead of `shims`: tools that look for sibling executables in a `bin`
 1. Downloads mise from its GitHub release and verifies its SHA-256 against the release's `SHASUMS256.txt`: the `.tar.gz` on macOS and Linux where `tar` and `gzip` are installed, the plain binary where they are not, and the `.zip` on Windows. On macOS and Linux it needs only `curl`, `sha256sum` or `shasum`, and standard POSIX utilities, so it runs in bare containers too. On a Mac with Apple silicon it installs the native ARM64 build even from a shell running under Rosetta. Every download is retried up to three more times, and a connection that does not answer within 30 seconds counts as failed.
 2. Sets `MISE_DATA_DIR`, `MISE_CACHE_DIR`, and `MISE_SHIMS_DIR` to the fixed folders in [Locations](#locations).
 3. Makes shells load mise. An interactive terminal gets mise's activation, which puts the current folder's tool directories on `PATH`, loads `[env]`, and updates on every `cd`. Every other shell (such as one an app or editor spawns without a terminal) gets mise's shims, which resolve tool versions per directory:
-   - macOS: the folder variables in `~/.zshenv`, the shims in `~/.zprofile`, and activation in `~/.zshrc`. Programs launched from the Dock read none of these files, and non-interactive SSH commands read `~/.zshenv` alone.
+   - macOS: the folder variables in `~/.zshenv`, the shims in `~/.zprofile`, and activation in `~/.zshrc`, and the same bash files as on Linux, for programs that run bash, such as Claude Code. Programs launched from the Dock read none of these files, and non-interactive SSH commands read `~/.zshenv` alone.
    - Linux: the folder variables and an SSH/shims block at the top of `~/.bashrc`, an activation block at the bottom of `~/.bashrc`, and the folder variables at the top and a login block at the bottom of the first existing file among `~/.bash_profile`, `~/.bash_login`, and `~/.profile` (or a new `~/.bash_profile`). On Arch and Arch-based distros, non-interactive SSH commands read no startup file because bash is built without `SSH_SOURCE_BASHRC`; invoke `~/.local/bin/mise` directly or wrap in `bash -lc`.
    - Windows: sets the three folder variables and prepends `~\.local\bin` and `~\.local\share\mise\bin` to the user `Path`, sets PowerShell's `CurrentUser` execution policy to `RemoteSigned`, adds activation to `$PROFILE`, and adds interactive activation to `~\.bashrc`. Git for Windows creates a `~\.bash_profile` loading `~\.bashrc` when none exists. Non-shell programs search the system `Path` (such as `System32`) before the user `Path`.
 4. Inside GitHub Actions (`GITHUB_ACTIONS=true`), writes the same folders and environment variables to `GITHUB_PATH` and `GITHUB_ENV` for later steps. Nowhere else.
@@ -146,6 +146,8 @@ A quick summary of which shells and programs get full activation, shims only, or
 | IDE environment checks (`zsh -ilc` without a terminal, such as VS Code started from the Dock), `zsh -lc`, `zsh -ic` without a terminal | **Shims** |
 | Apps started from the Dock (unless they spawn a login shell themselves) | **No mise** |
 | Non-interactive SSH command (`ssh mac 'cmd'`), plain `zsh -c` script | **No mise** (folder variables from `~/.zshenv` only) |
+| `bash -lc` or `bash -ic`, such as the shell Claude Code runs | **Activation** or **Shims**, from `~/.bash_profile` and `~/.bashrc` |
+| Plain `bash -c` script | **No mise** (bash reads no file) |
 
 ### Windows
 

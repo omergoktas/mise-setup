@@ -443,11 +443,12 @@ setup_zsh() {
   add_block "$zdot/.zshrc" "$zshrc_block" "mise's activation"
 }
 
-# Linux: in ~/.bashrc a block at the top and one at the end; in the profile
-# file a login bash reads, the first of ~/.bash_profile, ~/.bash_login and
-# ~/.profile that exists, the folder variables at the top and a block at the
-# end. When none of the three exists, a new ~/.bash_profile that also loads
-# ~/.bashrc.
+# Linux, and macOS beside zsh's files, since a program there may still run
+# bash, as Claude Code does: in ~/.bashrc a block at the top and one at the
+# end; in the profile file a login bash reads, the first of ~/.bash_profile,
+# ~/.bash_login and ~/.profile that exists, the folder variables at the top
+# and a block at the end. When none of the three exists, a new ~/.bash_profile
+# that also loads ~/.bashrc.
 #
 # A command run over SSH starts a bash that is neither interactive nor a
 # login shell and reads ~/.bashrc alone, where the distribution builds bash
@@ -715,6 +716,7 @@ main() {
     say "skipped the shell's startup files: $HOME is not a folder"
   elif [ "$(get_os)" = macos ]; then
     setup_zsh
+    setup_bash
   else
     setup_bash
   fi
