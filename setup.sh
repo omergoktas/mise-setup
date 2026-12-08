@@ -14,28 +14,26 @@
 # against that release's SHASUMS256.txt, and puts it in ~/.local/bin/mise,
 # with data in ~/.local/share/mise, cache in ~/.cache/mise and shims in
 # ~/.local/share/mise/bin (fixed locations; MISE_INSTALL_PATH is not used).
-# Then it adds mise's lines to zsh's startup files on macOS and to bash's on
-# Linux. It needs only curl, sha256sum or shasum, grep, sed and coreutils, so
-# it runs in a bare Rocky Linux container too. Running it again changes
-# nothing that is already in place.
+# Then it adds mise's lines to bash's startup files, and on macOS to zsh's
+# too. It needs only curl, sha256sum or shasum, grep and coreutils, so it
+# runs in a bare Rocky Linux container too. Running it again changes nothing
+# that is already in place.
 #
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one that is old enough
-#   MISE_MINIMUM_RELEASE_AGE
-#                      how old the newest release must be to be installed
-#                      when MISE_VERSION is not set, as a whole number with s,
-#                      m, h, d or w, such as 24h, the default;
-#                      MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE comes first when
-#                      set, as in mise's own install script and self-update
-#   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to install into ~/.config/mise (which
-#                      must be absent or empty), run `mise bootstrap` for, and
-#                      replace with a git checkout if git is available
-#   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to download into the current folder
-#                      (which must be empty) and run `mise bootstrap` for that
-#                      project alone
+#   MISE_SETUP_MINIMUM_RELEASE_AGE
+#                      how old the newest release must be to be installed,
+#                      instead of MISE_VERSION, as a whole number with s, m,
+#                      h, d or w, such as 24h, the default
+#   MISE_SETUP_CONFIG  a repository on github.com, owner/name or
+#                      https://github.com/owner/name, optionally with @ and a
+#                      branch, tag or commit, to install into ~/.config/mise
+#                      (which must be absent or empty), run `mise bootstrap`
+#                      for, and replace with a git checkout if git is available
+#   MISE_SETUP_PROJECT a repository on github.com, written the same way, to
+#                      download into the current folder (which must be empty)
+#                      and run `mise bootstrap` for that project alone
 #   GITHUB_TOKEN       a token for a private MISE_SETUP_CONFIG or
 #                      MISE_SETUP_PROJECT
 
@@ -48,6 +46,34 @@ say() {
 fail() {
   printf 'mise-setup: error: %s\n' "$*" >&2
   exit 1
+}
+
+trim() {
+  t="$1"
+  while :; do
+    case "$t" in
+    [[:space:]]*) t="${t#?}" ;;
+    *[[:space:]]) t="${t%?}" ;;
+    *) break ;;
+    esac
+  done
+  printf '%s' "$t"
+}
+
+# The name of option $1 as its user set it: an input of mise-setup's GitHub
+# action, or an environment variable.
+option() {
+  if [ "$in_action" = true ]; then
+    case "$1" in
+    MISE_VERSION) echo version ;;
+    MISE_SETUP_MINIMUM_RELEASE_AGE) echo minimum-release-age ;;
+    MISE_SETUP_CONFIG) echo config ;;
+    MISE_SETUP_PROJECT) echo project ;;
+    GITHUB_TOKEN) echo github-token ;;
+    esac
+  else
+    echo "$1"
+  fi
 }
 
 get_os() {
@@ -63,13 +89,8 @@ get_os() {
 # Also tells musl from glibc on Linux.
 get_arch() {
   musl=""
-  if type ldd >/dev/null 2>&1; then
-    if [ "$(uname -o 2>/dev/null)" = "Android" ]; then
-      # Android (Termux) always uses musl.
-      musl="-musl"
-    elif ldd /bin/ls 2>/dev/null | grep -q 'musl'; then
-      musl="-musl"
-    fi
+  if type ldd >/dev/null 2>&1 && ldd /bin/ls 2>/dev/null | grep -q musl; then
+    musl="-musl"
   fi
   arch="$(uname -m)"
   # A shell that runs through Rosetta on a Mac with Apple's own processor
@@ -79,15 +100,11 @@ get_arch() {
     [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
     arch=arm64
   fi
-  if [ "$arch" = x86_64 ]; then
-    echo "x64$musl"
-  elif [ "$arch" = aarch64 ] || [ "$arch" = arm64 ]; then
-    echo "arm64$musl"
-  elif [ "$arch" = armv7l ]; then
-    echo "armv7$musl"
-  else
-    fail "unsupported architecture: $arch (mise publishes no program for it)"
-  fi
+  case "$arch" in
+  x86_64) echo "x64$musl" ;;
+  aarch64 | arm64) echo "arm64$musl" ;;
+  *) fail "unsupported architecture: $arch (mise-setup supports AMD64 and ARM64)" ;;
+  esac
 }
 
 shasum_cmd() {
@@ -167,7 +184,7 @@ resolve_version() {
     echo "$version"
     return 0
   fi
-  age="${MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE:-${MISE_MINIMUM_RELEASE_AGE:-24h}}"
+  age="${MISE_SETUP_MINIMUM_RELEASE_AGE:-24h}"
   seconds="$(age_seconds "$age")" ||
     fail "not a minimum release age: $age (write a whole number with s, m, h, d or w, such as 24h)"
   cutoff=$(($(date +%s) - seconds))
@@ -187,7 +204,7 @@ resolve_version() {
   done <<EOF
 $index
 EOF
-  [ -n "$newest" ] || fail "no mise release is $age old yet; set MISE_VERSION, or a shorter MISE_MINIMUM_RELEASE_AGE"
+  [ -n "$newest" ] || fail "no mise release is $age old yet; set $(option MISE_VERSION), or a shorter $(option MISE_SETUP_MINIMUM_RELEASE_AGE)"
   say "mise $newest is the newest release that is at least $age old" >&2
   echo "$newest"
 }
@@ -195,8 +212,7 @@ EOF
 installed_version() {
   if [ -x "$1" ]; then
     v="$("$1" version 2>/dev/null | head -n 1 | cut -d ' ' -f 1)" || v=""
-    v="${v#v}"
-    echo "${v%-DEBUG}"
+    echo "${v#v}"
   fi
 }
 
@@ -204,7 +220,6 @@ installed_version() {
 # nothing when it lists none.
 listed_checksum() {
   while read -r sum name || [ -n "$sum" ]; do
-    name="${name#\*}"
     if [ "$name" != "$2" ] && [ "$name" != "./$2" ]; then
       continue
     fi
@@ -482,19 +497,14 @@ setup_bash() {
 # GitHub Actions starts each step of a job anew and reads no shell's startup
 # files, but between steps it reads two files that GITHUB_PATH and GITHUB_ENV
 # name: each line of the first goes in front of PATH, and each NAME=value line
-# of the second into the environment. So in a GitHub Actions job the folders
-# that mise's shims line puts on PATH, and the three folder variables, also go
-# there, for the job's later steps. Anywhere else this does nothing.
+# of the second into the environment. So in a GitHub Actions job mise's folder
+# and its shims folder, and the three folder variables, also go there, for the
+# job's later steps. Anywhere else this does nothing.
 setup_github_actions() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
   if [ -n "${GITHUB_PATH:-}" ]; then
-    # mise's own folder always, since mise's shims line leaves it out where
-    # PATH has it already, as on GitHub's macOS runners, and then the rest of
-    # what that line adds. GitHub puts the last line first.
     add_line "$GITHUB_PATH" "$(dirname "$install_path")"
-    "$install_path" activate bash --shims |
-      sed -n 's/^export PATH="\(.*\):\$PATH"$/\1/p' |
-      while IFS= read -r dir; do add_line "$GITHUB_PATH" "$dir"; done
+    add_line "$GITHUB_PATH" "$MISE_SHIMS_DIR"
   fi
   if [ -n "${GITHUB_ENV:-}" ]; then
     add_line "$GITHUB_ENV" "MISE_DATA_DIR=$MISE_DATA_DIR"
@@ -503,7 +513,23 @@ setup_github_actions() {
   fi
 }
 
-# Parses owner/name[@ref] from $2 (variable name $1) into parsed_repo and
+# Installs archive $2, a tool of mise's http backend, in throwaway folder $1,
+# with token $3 alone, so no other token variable of mise's wins over it, or
+# with none when $3 is empty. Locked mode, which a caller may set for the
+# bootstrap, would refuse the archive, since no lock file lists it.
+archive_install() {
+  tool="$2"
+  (
+    unset GITHUB_TOKEN GH_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+    [ -z "$3" ] || export GITHUB_TOKEN="$3"
+    MISE_LOCKED=0 MISE_DATA_DIR="$1/data" MISE_CACHE_DIR="$1/cache" MISE_STATE_DIR="$1/state" \
+      MISE_SHIMS_DIR="$1/shims" MISE_CONFIG_DIR="$1/config" \
+      MISE_GLOBAL_CONFIG_FILE="$1/config/config.toml" MISE_CEILING_PATHS="$1" \
+      "$install_path" -C "$1" install -q "$tool"
+  )
+}
+
+# Parses the repository $2 that option $1 names into parsed_repo and
 # parsed_ref, then downloads GitHub's archive into folder $3 using mise's own
 # http backend so no git or tar is needed. It runs in throwaway folders (data,
 # cache, state, shims, config and ceiling path), so nothing of it stays among
@@ -517,33 +543,47 @@ download_repo() {
   var_name="$1"
   spec="$2"
   dest="$3"
-  parsed_repo="${spec%%@*}"
-  parsed_ref=""
-  case "$spec" in *@*) parsed_ref="${spec#*@}" ;; esac
-  case "$parsed_repo" in
-    '' | /* | */ | */*/* | *[[:space:]]*)
-      fail "$var_name must be owner/name, optionally with @branch or @commit: $spec" ;;
-    */*) ;;
-    *) fail "$var_name must be owner/name, optionally with @branch or @commit: $spec" ;;
+  usage="$(option "$var_name") must be owner/name or https://github.com/owner/name, optionally with @ and a branch, tag or commit: $spec"
+  rest="$spec"
+  case "$rest" in
+  https://github.com/*) rest="${rest#https://github.com/}" ;;
+  *://*) fail "$(option "$var_name") names a repository outside github.com, and mise-setup downloads from github.com alone: $spec" ;;
   esac
-  # With a token, GitHub's API, which serves private repositories too; without
-  # one, the website's archive, since the API allows only 60 requests an hour
-  # without a token, counted per address, which a shared network or a CI
-  # runner uses up quickly.
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    url="https://api.github.com/repos/$parsed_repo/tarball${parsed_ref:+/$parsed_ref}"
-  else
-    url="https://github.com/$parsed_repo/archive/${parsed_ref:-HEAD}.tar.gz"
-  fi
-  tool="http:mise-setup-archive[url=$url,format=tar.gz]@$(printf '%s' "${parsed_ref:-default}" | tr '/' '-')"
+  parsed_repo="${rest%%@*}"
+  parsed_repo="${parsed_repo%.git}"
+  parsed_ref=""
+  case "$rest" in
+  *@) fail "$usage" ;;
+  *@*) parsed_ref="${rest#*@}" ;;
+  esac
+  case "$parsed_repo" in */*) ;; *) fail "$usage" ;; esac
+  case "${parsed_repo%%/*}" in '' | *[!A-Za-z0-9-]*) fail "$usage" ;; esac
+  case "${parsed_repo#*/}" in '' | *[!A-Za-z0-9._-]*) fail "$usage" ;; esac
+  case "$parsed_ref" in
+  *[!A-Za-z0-9._/+@-]*) fail "$(option "$var_name") names a branch, tag or commit with a character that cannot go into a download address: $parsed_ref" ;;
+  esac
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   say "downloading $parsed_repo${parsed_ref:+ at $parsed_ref} into $(show "$dest")"
-  MISE_DATA_DIR="$tmp/data" MISE_CACHE_DIR="$tmp/cache" MISE_STATE_DIR="$tmp/state" \
-    MISE_SHIMS_DIR="$tmp/shims" MISE_CONFIG_DIR="$tmp/config" \
-    MISE_GLOBAL_CONFIG_FILE="$tmp/config/config.toml" MISE_CEILING_PATHS="$tmp" \
-    "$install_path" -C "$tmp" install -q "$tool" ||
-    fail "could not download $parsed_repo${parsed_ref:+ at $parsed_ref}; for a private repository, set GITHUB_TOKEN"
+  # With a token, GitHub's API, which serves private repositories too; without
+  # one, or when the token cannot read the repository, the website's archive,
+  # since the API allows only 60 requests an hour without a token, counted per
+  # address, which a shared network or a CI runner uses up quickly.
+  if [ -n "${GITHUB_TOKEN:-}" ] && archive_install "$tmp" \
+    "http:mise-setup-api[url=https://api.github.com/repos/$parsed_repo/tarball${parsed_ref:+/$parsed_ref},format=tar.gz]@archive" \
+    "$GITHUB_TOKEN"; then
+    :
+  elif { [ -z "${GITHUB_TOKEN:-}" ] || say "the token could not download $parsed_repo; trying GitHub's public archive"; } &&
+    archive_install "$tmp" \
+      "http:mise-setup-archive[url=https://github.com/$parsed_repo/archive/${parsed_ref:-HEAD}.tar.gz,format=tar.gz]@archive" ""; then
+    :
+  elif [ -n "${GITHUB_TOKEN:-}" ]; then
+    hint="and that the token in $(option GITHUB_TOKEN) can read it"
+    [ "$in_action" != true ] || hint="$hint, as the job's own token can with contents: read"
+    fail "could not download $parsed_repo${parsed_ref:+ at $parsed_ref}; check that it exists $hint"
+  else
+    fail "could not download $parsed_repo${parsed_ref:+ at $parsed_ref}; check that it exists, or, for a private repository, set $(option GITHUB_TOKEN) to a token that can read it"
+  fi
   source_dir="$(MISE_DATA_DIR="$tmp/data" MISE_SHIMS_DIR="$tmp/shims" \
     MISE_CONFIG_DIR="$tmp/config" MISE_GLOBAL_CONFIG_FILE="$tmp/config/config.toml" \
     MISE_CEILING_PATHS="$tmp" "$install_path" -C "$tmp" where "$tool")" ||
@@ -556,6 +596,8 @@ download_repo() {
 # Runs git through mise's global config environment (so a git installed by
 # global bootstrap is found before any system git) with GITHUB_TOKEN supplied
 # in memory via a credential helper when set, never written into .git/config.
+# The helper reads the token from the environment and holds no double quote,
+# as setup.ps1's must, which Windows PowerShell 5.1 would break.
 run_config_git() {
   config_dir="$1"
   run_dir="$2"
@@ -566,7 +608,7 @@ run_config_git() {
       GIT_TERMINAL_PROMPT=0 MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$run_dir" \
         "$install_path" -C "$run_dir" exec -- git \
         -c credential.helper= \
-        -c 'credential.https://github.com.helper=!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; }; f' \
+        -c 'credential.https://github.com.helper=!f() { test $1 = get && echo username=x-access-token && echo password=$GITHUB_TOKEN; }; f' \
         "$@"
     )
   else
@@ -622,35 +664,35 @@ fetch_config() {
     unset MISE_GLOBAL_CONFIG_FILE
     MISE_CONFIG_DIR="$config_dir" MISE_CEILING_PATHS="$work/run" \
       "$install_path" -C "$work/run" bootstrap --yes
-  )
+  ) || fail "mise bootstrap failed for $(show "$config_dir")"
 
   if has_config_git "$config_dir" "$work/run"; then
     clone_url="https://github.com/$parsed_repo.git"
     clone_dir="$work/clone"
-    cloned=0
+    # git writes the repository straight into the folder, so every file mise
+    # bootstrap added stays, and the checkout then makes the tracked files the
+    # commit's. A clone's .git folder could not be moved there on GitHub's
+    # windows-2022 runners.
+    git_dir="--separate-git-dir=$config_dir/.git"
+    mode=""
     say "converting $(show "$config_dir") to a git checkout of $parsed_repo${parsed_ref:+ at $parsed_ref}"
     if [ -z "$parsed_ref" ]; then
-      if run_config_git "$config_dir" "$work/run" clone -q "$clone_url" "$clone_dir"; then
-        cloned=1
-      fi
-    elif run_config_git "$config_dir" "$work/run" clone -q --branch "$parsed_ref" "$clone_url" "$clone_dir" 2>/dev/null; then
-      cloned=1
+      if run_config_git "$config_dir" "$work/run" clone -q --no-checkout "$git_dir" "$clone_url" "$clone_dir"; then mode=reset; fi
+    elif run_config_git "$config_dir" "$work/run" clone -q --no-checkout "$git_dir" --branch "$parsed_ref" "$clone_url" "$clone_dir" 2>/dev/null; then
+      mode=reset
     else
-      rm -rf "$clone_dir"
-      if run_config_git "$config_dir" "$work/run" clone -q --no-checkout "$clone_url" "$clone_dir" &&
-        run_config_git "$config_dir" "$work/run" -C "$clone_dir" checkout -q "$parsed_ref"; then
-        cloned=1
-      fi
+      rm -rf "$clone_dir" "$config_dir/.git"
+      if run_config_git "$config_dir" "$work/run" clone -q --no-checkout "$git_dir" "$clone_url" "$clone_dir"; then mode=detach; fi
     fi
-    if [ "$cloned" -eq 1 ]; then
-      mv "$config_dir" "$work/old"
-      if ! mv "$clone_dir" "$config_dir"; then
-        mv "$work/old" "$config_dir" || true
-        fail "could not move git checkout into $(show "$config_dir")"
+    if [ -n "$mode" ]; then
+      if [ "$mode" = reset ]; then
+        run_config_git "$config_dir" "$work/run" -C "$config_dir" reset -q --hard && mode=done
+      else
+        run_config_git "$config_dir" "$work/run" -C "$config_dir" checkout -q -f --detach "$parsed_ref" && mode=done
       fi
-    else
-      say "warning: could not clone $clone_url; keeping $(show "$config_dir") as a plain copy"
+      [ "$mode" = done ] || rm -rf "$config_dir/.git"
     fi
+    [ "$mode" = done ] || say "warning: could not make $(show "$config_dir") a git checkout of $clone_url; keeping it as a plain copy"
   else
     say "keeping $(show "$config_dir") as a plain copy (git is not installed)"
   fi
@@ -662,15 +704,24 @@ fetch_config() {
 # must be empty, and runs `mise bootstrap` for that project alone, isolated
 # from any global or parent mise.toml.
 fetch_project() {
-  [ -z "$(ls -A .)" ] || fail "$(pwd) is not empty; run this in an empty folder to download $MISE_SETUP_PROJECT into it"
-  download_repo MISE_SETUP_PROJECT "$MISE_SETUP_PROJECT" "."
+  here="$(pwd)"
+  if [ -n "$(ls -A .)" ]; then
+    [ "$in_action" != true ] ||
+      fail "the job's workspace, $here, is not empty, so $MISE_SETUP_PROJECT cannot be downloaded into it; set project: '' when the job checks the repository out itself"
+    fail "$here is not empty; run this in an empty folder to download $MISE_SETUP_PROJECT into it"
+  fi
+  download_repo MISE_SETUP_PROJECT "$MISE_SETUP_PROJECT" "$here"
 
   tmp_cfg="$(mktemp -d)"
   trap 'rm -rf "$tmp_cfg"' EXIT
-  say "running mise bootstrap in $(pwd)"
+  say "running mise bootstrap in $here"
+  # mise reads no file in the ceiling folder itself, so the ceiling is the
+  # project's parent, which keeps every parent's mise.toml out.
+  ceiling="$(dirname "$here")"
+  [ "$ceiling" != "$here" ] || ceiling=""
   MISE_CONFIG_DIR="$tmp_cfg" MISE_GLOBAL_CONFIG_FILE="$tmp_cfg/config.toml" \
-    MISE_CEILING_PATHS="$(pwd)" MISE_TRUSTED_CONFIG_PATHS="$(pwd)" \
-    "$install_path" bootstrap --yes
+    MISE_CEILING_PATHS="$ceiling" MISE_TRUSTED_CONFIG_PATHS="$here" \
+    "$install_path" bootstrap --yes || fail "mise bootstrap failed in $here"
   rm -rf "$tmp_cfg"
   trap - EXIT
 }
@@ -700,8 +751,19 @@ setup_windows() {
 # The whole setup, called on the script's last line alone, so a download that
 # breaks off partway, as one piped into sh may, runs nothing at all.
 main() {
+  # Run by mise-setup's GitHub action, which starts the copy in its own folder.
+  in_action=false
+  [ -z "${GITHUB_ACTION_PATH:-}" ] || [ "$0" != "$GITHUB_ACTION_PATH/setup.sh" ] || in_action=true
+  for name in MISE_VERSION MISE_SETUP_MINIMUM_RELEASE_AGE MISE_SETUP_CONFIG MISE_SETUP_PROJECT GITHUB_TOKEN; do
+    eval "value=\$(trim \"\${$name:-}\")"
+    if [ -n "$value" ]; then eval "$name=\$value"; else unset "$name"; fi
+  done
+  if [ -n "${MISE_VERSION:-}" ] && [ -n "${MISE_SETUP_MINIMUM_RELEASE_AGE:-}" ]; then
+    fail "set $(option MISE_VERSION) or $(option MISE_SETUP_MINIMUM_RELEASE_AGE), not both: the age picks a release only when no version is set"
+  fi
   [ -n "${HOME:-}" ] || fail "HOME is not set"
   [ "$(get_os)" != windows ] || setup_windows
+  { mkdir -p "$HOME" 2>/dev/null && [ -w "$HOME" ]; } || fail "cannot write to the home folder, $HOME"
   install_path="$HOME/.local/bin/mise"
   install_mise
   make_blocks
@@ -712,9 +774,10 @@ main() {
   export MISE_DATA_DIR="$HOME/.local/share/mise"
   export MISE_CACHE_DIR="$HOME/.cache/mise"
   export MISE_SHIMS_DIR="$MISE_DATA_DIR/bin"
-  if [ ! -d "$HOME" ]; then
-    say "skipped the shell's startup files: $HOME is not a folder"
-  elif [ "$(get_os)" = macos ]; then
+  # For the hooks and tasks of mise bootstrap, which call mise themselves.
+  PATH="$(dirname "$install_path"):$MISE_SHIMS_DIR:$PATH"
+  export PATH
+  if [ "$(get_os)" = macos ]; then
     setup_zsh
     setup_bash
   else
@@ -723,7 +786,11 @@ main() {
   setup_github_actions
   [ -z "${MISE_SETUP_CONFIG:-}" ] || fetch_config
   [ -z "${MISE_SETUP_PROJECT:-}" ] || fetch_project
-  say "done; open a new terminal to use mise"
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    say "done; the job's later steps find mise"
+  else
+    say "done; open a new terminal to use mise"
+  fi
 }
 
 main

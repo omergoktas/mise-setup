@@ -2,24 +2,57 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ömer Göktaş
 
-# Runs this commit's setup.sh, or setup.ps1 on Windows, as a step of a GitHub
-# Actions job, with the step's environment variables, such as MISE_VERSION,
-# MISE_SETUP_PROJECT and GITHUB_TOKEN. GitHub downloads the action before the
-# job starts, so the step downloads no script itself. The scripts' path comes
-# from the GITHUB_ACTION_PATH variable, which names the folder as the step
-# sees it, inside a job container too, where ${{ github.action_path }} may
-# name the runner's own folder instead.
-
 name: mise-setup
-description: Installs mise and makes the job's later steps find it, and can download and bootstrap a project or a global mise config
+description: >-
+  Installs mise, makes the job's later steps find it, and downloads and
+  bootstraps the job's commit, or another project, and a global mise config
 author: Ömer Göktaş
+
+inputs:
+  version:
+    description: >-
+      The mise release to install, such as 2026.12.2 or v2026.12.2; by
+      default, the newest release at least minimum-release-age old
+  minimum-release-age:
+    description: >-
+      How old a release must be before it is installed, as a whole number with
+      s, m, h, d or w, for use instead of version; 24h by default
+  config:
+    description: >-
+      A repository on github.com, owner/name or https://github.com/owner/name,
+      optionally with @ and a branch, tag or commit, to install into
+      ~/.config/mise, which must be absent or empty, and bootstrap
+  project:
+    description: >-
+      A repository on github.com, written as config is, to download into the
+      job's workspace, which must be empty, and bootstrap; by default the
+      job's own commit, and an empty value downloads and bootstraps nothing
+    default: ${{ github.server_url }}/${{ github.repository }}@${{ github.sha }}
+  github-token:
+    description: >-
+      The token for downloads from github.com, which mise bootstrap also gets;
+      by default the job's own token on github.com, and none elsewhere
+    default: ${{ github.server_url == 'https://github.com' && github.token || '' }}
 
 runs:
   using: composite
   steps:
     - if: runner.os != 'Windows'
       shell: sh
+      env:
+        MISE_VERSION: ${{ inputs.version }}
+        MISE_SETUP_MINIMUM_RELEASE_AGE: ${{ inputs.minimum-release-age }}
+        MISE_SETUP_CONFIG: ${{ inputs.config }}
+        MISE_SETUP_PROJECT: ${{ inputs.project }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: sh "$GITHUB_ACTION_PATH/setup.sh"
+
     - if: runner.os == 'Windows'
       shell: powershell
+      env:
+        MISE_VERSION: ${{ inputs.version }}
+        MISE_SETUP_MINIMUM_RELEASE_AGE: ${{ inputs.minimum-release-age }}
+        MISE_SETUP_CONFIG: ${{ inputs.config }}
+        MISE_SETUP_PROJECT: ${{ inputs.project }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '& "$env:GITHUB_ACTION_PATH\setup.ps1"'

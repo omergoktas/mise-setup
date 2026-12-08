@@ -1,4 +1,4 @@
-﻿# mise-setup, https://github.com/omergoktas/mise-setup
+# mise-setup, https://github.com/omergoktas/mise-setup
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ömer Göktaş
 
@@ -19,25 +19,26 @@
 # Environment variables:
 #   MISE_VERSION       install this release, such as 2026.11.10 or v2026.11.10,
 #                      instead of the newest one that is old enough
-#   MISE_MINIMUM_RELEASE_AGE
-#                      how old the newest release must be to be installed
-#                      when MISE_VERSION is not set, as a whole number with s,
-#                      m, h, d or w, such as 24h, the default;
-#                      MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE comes first when
-#                      set, as in mise's own install script and self-update
-#   MISE_SETUP_CONFIG  a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to install into ~\.config\mise (which
-#                      must be absent or empty), run `mise bootstrap` for, and
-#                      replace with a git checkout if git is available
-#   MISE_SETUP_PROJECT a GitHub repository, owner/name, optionally with
-#                      @branch or @commit, to download into the current folder
-#                      (which must be empty) and run `mise bootstrap` for that
-#                      project alone
+#   MISE_SETUP_MINIMUM_RELEASE_AGE
+#                      how old the newest release must be to be installed,
+#                      instead of MISE_VERSION, as a whole number with s, m,
+#                      h, d or w, such as 24h, the default
+#   MISE_SETUP_CONFIG  a repository on github.com, owner/name or
+#                      https://github.com/owner/name, optionally with @ and a
+#                      branch, tag or commit, to install into ~\.config\mise
+#                      (which must be absent or empty), run `mise bootstrap`
+#                      for, and replace with a git checkout if git is available
+#   MISE_SETUP_PROJECT a repository on github.com, written the same way, to
+#                      download into the current folder (which must be empty)
+#                      and run `mise bootstrap` for that project alone
 #   GITHUB_TOKEN       a token for a private MISE_SETUP_CONFIG or
 #                      MISE_SETUP_PROJECT
 
 & {
   $ErrorActionPreference = 'Stop'
+  # PowerShell 7 would otherwise record an error for every program run that
+  # fails on purpose, such as a download before its fallback.
+  $PSNativeCommandUseErrorActionPreference = $false
   $ProgressPreference = 'SilentlyContinue'
   Set-StrictMode -Version 3.0
 
@@ -57,13 +58,33 @@
     Fail 'this script is for Windows; use setup.sh on macOS and Linux'
   }
 
+  # Run by mise-setup's GitHub action, which starts the copy in its own folder.
+  $inAction = [bool]$env:GITHUB_ACTION_PATH -and [bool]$PSCommandPath -and
+    [IO.Path]::GetFullPath($PSCommandPath) -eq [IO.Path]::GetFullPath((Join-Path $env:GITHUB_ACTION_PATH 'setup.ps1'))
+  foreach ($name in 'MISE_VERSION', 'MISE_SETUP_MINIMUM_RELEASE_AGE', 'MISE_SETUP_CONFIG', 'MISE_SETUP_PROJECT', 'GITHUB_TOKEN') {
+    $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+    if ($value) { $value = $value.Trim() }
+    [Environment]::SetEnvironmentVariable($name, $(if ($value) { $value } else { $null }), 'Process')
+  }
+
+  # The name of option $Name as its user set it: an input of mise-setup's
+  # GitHub action, or an environment variable.
+  function Get-OptionName([string] $Name) {
+    if (-not $inAction) { return $Name }
+    return @{ MISE_VERSION = 'version'; MISE_SETUP_MINIMUM_RELEASE_AGE = 'minimum-release-age'; MISE_SETUP_CONFIG = 'config'; MISE_SETUP_PROJECT = 'project'; GITHUB_TOKEN = 'github-token' }[$Name]
+  }
+
+  if ($env:MISE_VERSION -and $env:MISE_SETUP_MINIMUM_RELEASE_AGE) {
+    Fail "set $(Get-OptionName 'MISE_VERSION') or $(Get-OptionName 'MISE_SETUP_MINIMUM_RELEASE_AGE'), not both: the age picks a release only when no version is set"
+  }
+
   # The machine's own processor, whatever this PowerShell runs as. Started
   # from an x64 program on an ARM64 Windows, such as Git Bash on GitHub's
   # windows-11-arm runner, PowerShell runs emulated as x64, and then .NET's
   # OSArchitecture and PROCESSOR_ARCHITECTURE say x64 too. So Windows'
-  # IsWow64Process2 decides first, which names the machine's own processor
-  # for every process, then the system-wide PROCESSOR_ARCHITECTURE in the
-  # registry.
+  # IsWow64Process2 decides, which names the machine's own processor for
+  # every process, and where it is missing the system-wide
+  # PROCESSOR_ARCHITECTURE in the registry.
   function Get-Arch {
     $arch = $null
     try {
@@ -82,16 +103,10 @@
         $arch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE).PROCESSOR_ARCHITECTURE
       } catch { }
     }
-    if (-not $arch) {
-      try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
-    }
-    if (-not $arch) {
-      $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    }
     switch -Regex ($arch) {
-      '^(X64|AMD64)$' { return 'x64' }
+      '^AMD64$' { return 'x64' }
       '^ARM64$' { return 'arm64' }
-      default { Fail "unsupported architecture: $arch (mise publishes no Windows program for it)" }
+      default { Fail "unsupported architecture: $arch (mise-setup supports AMD64 and ARM64)" }
     }
   }
 
@@ -128,14 +143,14 @@
   # line of "v<version><tab><Unix time>" each, in releases.tsv.
   function Resolve-Version {
     if ($env:MISE_VERSION) {
-      $version = $env:MISE_VERSION.TrimStart('v')
-      if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "not a mise version: $version" }
+      $version = $env:MISE_VERSION
+      if ($version.StartsWith('v')) { $version = $version.Substring(1) }
+      if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\z') { Fail "not a mise version: $version" }
       return $version
     }
-    $age = $env:MISE_SELF_UPDATE_MINIMUM_RELEASE_AGE
-    if (-not $age) { $age = $env:MISE_MINIMUM_RELEASE_AGE }
+    $age = $env:MISE_SETUP_MINIMUM_RELEASE_AGE
     if (-not $age) { $age = '24h' }
-    if ($age -notmatch '^([0-9]+)([smhdw])$') {
+    if ($age -cnotmatch '^([0-9]+)([smhdw])\z') {
       Fail "not a minimum release age: $age (write a whole number with s, m, h, d or w, such as 24h)"
     }
     $seconds = [int64]$Matches[1] * @{ s = 1; m = 60; h = 3600; d = 86400; w = 604800 }[$Matches[2]]
@@ -153,16 +168,19 @@
       if ($fields[1] -notmatch '^[0-9]+$') { Fail "mise's list of releases gives no time for v$version" }
       if ([int64]$fields[1] -le $cutoff -and ($null -eq $newest -or [version]$version -gt [version]$newest)) { $newest = $version }
     }
-    if (-not $newest) { Fail "no mise release is $age old yet; set MISE_VERSION, or a shorter MISE_MINIMUM_RELEASE_AGE" }
+    if (-not $newest) { Fail "no mise release is $age old yet; set $(Get-OptionName 'MISE_VERSION'), or a shorter $(Get-OptionName 'MISE_SETUP_MINIMUM_RELEASE_AGE')" }
     Say "mise $newest is the newest release that is at least $age old"
     return $newest
   }
 
   function Get-InstalledVersion([string] $Exe) {
+    # Windows PowerShell 5.1 throws under Stop when a program with its error
+    # output redirected writes any, such as mise's note of a newer release.
+    $ErrorActionPreference = 'Continue'
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $null }
     try {
       $out = & $Exe version 2>$null | Select-Object -First 1
-      if ($out) { return (([string]$out -split ' ')[0].TrimStart('v')) -replace '-DEBUG$', '' }
+      if ($out) { return ([string]$out -split ' ')[0].TrimStart('v') }
     } catch { }
     return $null
   }
@@ -241,8 +259,7 @@
       foreach ($line in ($sums -split "`r?`n")) {
         $f = $line.Trim() -split '\s+'
         if ($f.Count -eq 2 -and $f[0] -match '^[0-9a-fA-F]{64}$') {
-          $name = $f[1].TrimStart('*')
-          if ($name -eq $asset -or $name -eq "./$asset") { $expected = $f[0]; break }
+          if ($f[1] -eq $asset -or $f[1] -eq "./$asset") { $expected = $f[0]; break }
         }
       }
       if (-not $expected) { Fail "mise $version lists no checksum for $asset, refusing to install it unchecked" }
@@ -308,8 +325,39 @@
     }
   }
 
-  # Downloads GitHub's archive for $Spec (owner/name, optionally with @branch
-  # or @commit) into $Dest using mise's own http backend so no git or tar is
+  # Runs mise with $MiseArgs and returns its exit code, under Continue: under
+  # Stop, a host that turns a program's error output into errors, as
+  # PowerShell remoting and the ISE do, would end the script at mise's first
+  # progress line.
+  function Invoke-Mise([string] $Exe, [string[]] $MiseArgs) {
+    $ErrorActionPreference = 'Continue'
+    try { & $Exe @MiseArgs | Out-Host } catch { return 1 }
+    return $LASTEXITCODE
+  }
+
+  # Installs archive $Tool, a tool of mise's http backend, in throwaway folder
+  # $Tmp, with token $Token alone, so no other token variable of mise's wins
+  # over it, or with none when $Token is empty. Locked mode, which a caller
+  # may set for the bootstrap, would refuse the archive, since no lock file
+  # lists it.
+  function Install-Archive([string] $Exe, [string] $Tmp, [string] $Tool, [string] $Token) {
+    $saved = @{}
+    foreach ($name in 'GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_API_TOKEN', 'MISE_GITHUB_TOKEN', 'MISE_LOCKED') {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+      [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+    try {
+      $env:MISE_LOCKED = '0'
+      if ($Token) { $env:GITHUB_TOKEN = $Token }
+      return ((Invoke-Mise $Exe @('-C', $Tmp, 'install', '-q', $Tool)) -eq 0)
+    } finally {
+      foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+  }
+
+  # Downloads GitHub's archive for $Spec (owner/name or
+  # https://github.com/owner/name, optionally with @ and a branch, tag or
+  # commit) into $Dest using mise's own http backend so no git or tar is
   # needed. Runs in throwaway folders (data, cache, state, shims, config and
   # ceiling path), so nothing stays among mise's tools, a later run downloads
   # it anew, and no existing global or parent mise.toml can interfere. A
@@ -319,21 +367,23 @@
   # setting of mise's names whatever the data folder, it would delete every
   # real shim.
   function Get-RepoArchive([string] $Exe, [string] $VarName, [string] $Spec, [string] $Dest) {
-    $repo, $ref = $Spec -split '@', 2
-    if ($repo -notmatch '^[^/\s]+/[^/\s]+$') { Fail "$VarName must be owner/name, optionally with @branch or @commit: $Spec" }
-    # With a token, GitHub's API, which serves private repositories too;
-    # without one, the website's archive, since the API allows only 60 requests
-    # an hour without a token, counted per address, which a shared network or
-    # a CI runner uses up quickly.
-    $version = 'default'
-    if ($ref) { $version = $ref -replace '/', '-' }
-    if ($env:GITHUB_TOKEN) {
-      $url = "https://api.github.com/repos/$repo/tarball"
-      if ($ref) { $url = "$url/$ref" }
-    } else {
-      $url = "https://github.com/$repo/archive/$(if ($ref) { $ref } else { 'HEAD' }).tar.gz"
+    $option = Get-OptionName $VarName
+    $rest = $Spec
+    if ($rest.StartsWith('https://github.com/')) {
+      $rest = $rest.Substring('https://github.com/'.Length)
+    } elseif ($rest -match '://') {
+      Fail "$option names a repository outside github.com, and mise-setup downloads from github.com alone: $Spec"
     }
-    $tool = "http:mise-setup-archive[url=$url,format=tar.gz]@$version"
+    $usage = "$option must be owner/name or https://github.com/owner/name, optionally with @ and a branch, tag or commit: $Spec"
+    if ($rest.EndsWith('@')) { Fail $usage }
+    $repo, $ref = $rest -split '@', 2
+    if ($repo.EndsWith('.git')) { $repo = $repo.Substring(0, $repo.Length - 4) }
+    if ($repo -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+\z') { Fail $usage }
+    if ($ref -and $ref -notmatch '^[A-Za-z0-9._/+@-]+\z') {
+      Fail "$option names a branch, tag or commit with a character that cannot go into a download address: $ref"
+    }
+    $what = $repo
+    if ($ref) { $what = "$repo at $ref" }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mise-setup-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     $saved = @{}
@@ -344,11 +394,39 @@
       $env:MISE_DATA_DIR = "$tmp\data"; $env:MISE_CACHE_DIR = "$tmp\cache"; $env:MISE_STATE_DIR = "$tmp\state"
       $env:MISE_SHIMS_DIR = "$tmp\shims"; $env:MISE_CONFIG_DIR = "$tmp\config"
       $env:MISE_GLOBAL_CONFIG_FILE = "$tmp\config\config.toml"; $env:MISE_CEILING_PATHS = $tmp
-      $shownDest = $Dest.Replace($homeDir, '~')
-      if ($ref) { Say "downloading $repo at $ref into $shownDest" } else { Say "downloading $repo into $shownDest" }
-      & $Exe -C $tmp install -q $tool
-      if ($LASTEXITCODE -ne 0) { Fail "could not download $Spec; for a private repository, set GITHUB_TOKEN" }
-      $source = & $Exe -C $tmp where $tool | Select-Object -Last 1
+      Say "downloading $what into $($Dest.Replace($homeDir, '~'))"
+      # With a token, GitHub's API, which serves private repositories too;
+      # without one, or when the token cannot read the repository, the
+      # website's archive, since the API allows only 60 requests an hour
+      # without a token, counted per address, which a shared network or a CI
+      # runner uses up quickly.
+      $tool = $null
+      if ($env:GITHUB_TOKEN) {
+        $url = "https://api.github.com/repos/$repo/tarball"
+        if ($ref) { $url = "$url/$ref" }
+        $candidate = "http:mise-setup-api[url=$url,format=tar.gz]@archive"
+        if (Install-Archive $Exe $tmp $candidate $env:GITHUB_TOKEN) {
+          $tool = $candidate
+        } else {
+          Say "the token could not download $repo; trying GitHub's public archive"
+        }
+      }
+      if (-not $tool) {
+        $archive = 'HEAD'
+        if ($ref) { $archive = $ref }
+        $candidate = "http:mise-setup-archive[url=https://github.com/$repo/archive/$archive.tar.gz,format=tar.gz]@archive"
+        if (Install-Archive $Exe $tmp $candidate '') { $tool = $candidate }
+      }
+      if (-not $tool) {
+        if ($env:GITHUB_TOKEN) {
+          $hint = "and that the token in $(Get-OptionName 'GITHUB_TOKEN') can read it"
+          if ($inAction) { $hint += ", as the job's own token can with contents: read" }
+          Fail "could not download $what; check that it exists $hint"
+        }
+        Fail "could not download $what; check that it exists, or, for a private repository, set $(Get-OptionName 'GITHUB_TOKEN') to a token that can read it"
+      }
+      $source = & { $ErrorActionPreference = 'Continue'; & $Exe -C $tmp where $tool } | Select-Object -Last 1
+      if ($LASTEXITCODE -ne 0 -or -not $source) { Fail "mise did not say where it put $repo" }
       Copy-Tree $source $Dest
     } finally {
       foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
@@ -360,6 +438,8 @@
   # Runs git through mise's global config environment (so a git installed by
   # global bootstrap is found before any system git) with GITHUB_TOKEN supplied
   # in memory via a credential helper when set, never written into .git/config.
+  # The helper reads the token from the environment and holds no double quote,
+  # which Windows PowerShell 5.1 passes to a program unescaped.
   function Invoke-ConfigGit([string] $Exe, [string] $ConfigDir, [string] $RunDir, [string[]] $GitArgs) {
     $saved = @{}
     foreach ($name in 'MISE_CONFIG_DIR', 'MISE_GLOBAL_CONFIG_FILE', 'MISE_CEILING_PATHS', 'GIT_TERMINAL_PROMPT') {
@@ -373,7 +453,7 @@
       $env:GIT_TERMINAL_PROMPT = '0'
       $ErrorActionPreference = 'Continue'
       if ($env:GITHUB_TOKEN) {
-        $helper = '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; }; f'
+        $helper = '!f() { test $1 = get && echo username=x-access-token && echo password=$GITHUB_TOKEN; }; f'
         & $Exe -C $RunDir exec -- git -c credential.helper= -c "credential.https://github.com.helper=$helper" @GitArgs 2>$null | Out-Null
       } else {
         & $Exe -C $RunDir exec -- git @GitArgs 2>$null | Out-Null
@@ -417,8 +497,7 @@
       Remove-Item Env:MISE_GLOBAL_CONFIG_FILE -ErrorAction SilentlyContinue
       $env:MISE_CEILING_PATHS = $runDir
       Say "running mise bootstrap for $shown"
-      & $Exe -C $runDir bootstrap --yes
-      if ($LASTEXITCODE -ne 0) { Fail "mise bootstrap failed for $shown" }
+      if ((Invoke-Mise $Exe @('-C', $runDir, 'bootstrap', '--yes')) -ne 0) { Fail "mise bootstrap failed for $shown" }
     } finally {
       foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
@@ -427,31 +506,32 @@
       if (Invoke-ConfigGit $Exe $configDir $runDir @('--version')) {
         $cloneUrl = "https://github.com/$repo.git"
         $cloneDir = Join-Path $work 'clone'
-        $cloned = $false
+        # git writes the repository straight into the folder, so every file
+        # mise bootstrap added stays, and the checkout then makes the tracked
+        # files the commit's. A clone's .git folder could not be moved there on
+        # GitHub's windows-2022 runners.
+        $gitDir = Join-Path $configDir '.git'
+        $separate = "--separate-git-dir=$gitDir"
+        $mode = $null
         if ($ref) { Say "converting $shown to a git checkout of $repo at $ref" } else { Say "converting $shown to a git checkout of $repo" }
         if (-not $ref) {
-          $cloned = Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', $cloneUrl, $cloneDir)
-        } elseif (Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--branch', $ref, $cloneUrl, $cloneDir)) {
-          $cloned = $true
+          if (Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--no-checkout', $separate, $cloneUrl, $cloneDir)) { $mode = 'reset' }
+        } elseif (Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--no-checkout', $separate, '--branch', $ref, $cloneUrl, $cloneDir)) {
+          $mode = 'reset'
         } else {
-          Remove-Item -LiteralPath $cloneDir -Recurse -Force -ErrorAction SilentlyContinue
-          if ((Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--no-checkout', $cloneUrl, $cloneDir)) -and
-              (Invoke-ConfigGit $Exe $configDir $runDir @('-C', $cloneDir, 'checkout', '-q', $ref))) {
-            $cloned = $true
+          Remove-Item -LiteralPath $cloneDir, $gitDir -Recurse -Force -ErrorAction SilentlyContinue
+          if (Invoke-ConfigGit $Exe $configDir $runDir @('clone', '-q', '--no-checkout', $separate, $cloneUrl, $cloneDir)) { $mode = 'detach' }
+        }
+        if ($mode) {
+          $checkout = @('-C', $configDir, 'reset', '-q', '--hard')
+          if ($mode -eq 'detach') { $checkout = @('-C', $configDir, 'checkout', '-q', '-f', '--detach', $ref) }
+          if (Invoke-ConfigGit $Exe $configDir $runDir $checkout) {
+            $mode = 'done'
+          } else {
+            Remove-Item -LiteralPath $gitDir -Recurse -Force -ErrorAction SilentlyContinue
           }
         }
-        if ($cloned) {
-          $oldDir = Join-Path $work 'old'
-          Move-Item -LiteralPath $configDir -Destination $oldDir -Force
-          try {
-            Move-Item -LiteralPath $cloneDir -Destination $configDir -Force
-          } catch {
-            Move-Item -LiteralPath $oldDir -Destination $configDir -Force -ErrorAction SilentlyContinue
-            throw
-          }
-        } else {
-          Say "warning: could not clone $cloneUrl; keeping $shown as a plain copy"
-        }
+        if ($mode -ne 'done') { Say "warning: could not make $shown a git checkout of $cloneUrl; keeping it as a plain copy" }
       } else {
         Say "keeping $shown as a plain copy (git is not installed)"
       }
@@ -466,6 +546,9 @@
   function Get-Project([string] $Exe, [string] $Spec) {
     $here = (Get-Location).ProviderPath
     if (Get-ChildItem -LiteralPath $here -Force | Select-Object -First 1) {
+      if ($inAction) {
+        Fail "the job's workspace, $here, is not empty, so $Spec cannot be downloaded into it; set project: '' when the job checks the repository out itself"
+      }
       Fail "$here is not empty; run this in an empty folder to download $Spec into it"
     }
     [void](Get-RepoArchive $Exe 'MISE_SETUP_PROJECT' $Spec $here)
@@ -478,11 +561,12 @@
     try {
       $env:MISE_CONFIG_DIR = $tmpCfg
       $env:MISE_GLOBAL_CONFIG_FILE = "$tmpCfg\config.toml"
-      $env:MISE_CEILING_PATHS = $here
+      # mise reads no file in the ceiling folder itself, so the ceiling is the
+      # project's parent, which keeps every parent's mise.toml out.
+      $env:MISE_CEILING_PATHS = Split-Path -Parent $here
       $env:MISE_TRUSTED_CONFIG_PATHS = $here
       Say "running mise bootstrap in $here"
-      & $Exe bootstrap --yes
-      if ($LASTEXITCODE -ne 0) { Fail "mise bootstrap failed in $here" }
+      if ((Invoke-Mise $Exe @('bootstrap', '--yes')) -ne 0) { Fail "mise bootstrap failed in $here" }
     } finally {
       foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
       Remove-Item -LiteralPath $tmpCfg -Recurse -Force -ErrorAction SilentlyContinue
@@ -491,16 +575,25 @@
 
   # Adds line $Text to file $File unless the file has it already as a whole
   # line. The line goes in on a line of its own, even when the file lacks a
-  # final newline, and ends with LF alone.
+  # final newline, and ends with LF alone. It is written in the file's own
+  # UTF-16 or UTF-32 when its byte order mark says so, as a profile that
+  # Windows PowerShell 5.1's > or Out-File made is, and as UTF-8 without a
+  # mark otherwise, which GitHub reads GITHUB_PATH and GITHUB_ENV as.
   function Add-Line([string] $File, [string] $Text) {
     $shown = $File.Replace($homeDir, '~')
-    if ((Test-Path -LiteralPath $File) -and @(Get-Content -LiteralPath $File) -ccontains $Text) {
-      Say "$shown has: $Text"
-      return
-    }
     $value = $Text
-    if ((Test-Path -LiteralPath $File) -and (Get-Content -LiteralPath $File -Raw) -match '[^\n]\z') { $value = "`n$value" }
-    Add-Content -NoNewline -LiteralPath $File -Value "$value`n"
+    $encoding = New-Object Text.UTF8Encoding $false
+    if (Test-Path -LiteralPath $File) {
+      $reader = New-Object IO.StreamReader($File, $true)
+      try { $content = $reader.ReadToEnd(); $found = $reader.CurrentEncoding } finally { $reader.Dispose() }
+      if (($content -split "`r?`n") -ccontains $Text) {
+        Say "$shown has: $Text"
+        return
+      }
+      if ($found -is [Text.UnicodeEncoding] -or $found -is [Text.UTF32Encoding]) { $encoding = $found }
+      if ($content -match '[^\n]\z') { $value = "`n$value" }
+    }
+    [IO.File]::AppendAllText($File, "$value`n", $encoding)
     Say "added to ${shown}: $Text"
   }
 
@@ -569,5 +662,8 @@
   if ($env:MISE_SETUP_CONFIG) { Get-Config $installPath $env:MISE_SETUP_CONFIG }
   if ($env:MISE_SETUP_PROJECT) { Get-Project $installPath $env:MISE_SETUP_PROJECT }
 
-  Say 'done; open a new terminal to use mise'
+  # GitHub's powershell steps end with the exit code of the last program run,
+  # which may be a git call that was allowed to fail.
+  $global:LASTEXITCODE = 0
+  if ($env:GITHUB_ACTIONS -eq 'true') { Say "done; the job's later steps find mise" } else { Say 'done; open a new terminal to use mise' }
 }
