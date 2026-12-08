@@ -18,6 +18,7 @@ Installs [mise](https://mise.jdx.dev) on a computer or in a GitHub Actions job, 
 steps:
   - uses: omergoktas/mise-setup@v2.0.0
     with: { version: '2026.12.2' }
+
   - run: mise run build
 ```
 
