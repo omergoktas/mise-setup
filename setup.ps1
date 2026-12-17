@@ -114,11 +114,13 @@
   # three more times after any error, 1, 2 and 4 seconds apart, since GitHub
   # now and then answers with a passing error, such as status 618. Windows
   # PowerShell 5.1 has no retry option of its own. An answer that takes
-  # longer than 30 seconds to begin counts as such an error, so a stalled
-  # connection is tried again instead of holding the setup up; -TimeoutSec
-  # limits only the wait for the answer, never the download itself, in
-  # Windows PowerShell 5.1 and PowerShell 7 alike.
+  # longer than 30 seconds to begin counts as such an error, and so does a
+  # download that stalls after it began: in PowerShell 7.4 and newer once it
+  # receives nothing for 30 seconds, through -OperationTimeoutSeconds, and in
+  # Windows PowerShell 5.1 after 300 seconds, .NET's ReadWriteTimeout, since
+  # -TimeoutSec limits only the wait for the answer.
   function Invoke-Download([hashtable] $Params) {
+    if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) { $Params.OperationTimeoutSeconds = 30 }
     for ($try = 1; ; $try++) {
       try { return Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 @Params }
       catch {
@@ -425,7 +427,14 @@
         }
         Fail "could not download $what; check that it exists, or, for a private repository, set $(Get-OptionName 'GITHUB_TOKEN') to a token that can read it"
       }
-      $source = & { $ErrorActionPreference = 'Continue'; & $Exe -C $tmp where $tool } | Select-Object -Last 1
+      # mise prints UTF-8, which PowerShell would read in the console's code page.
+      $consoleEncoding = [Console]::OutputEncoding
+      try {
+        [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+        $source = & { $ErrorActionPreference = 'Continue'; & $Exe -C $tmp where $tool } | Select-Object -Last 1
+      } finally {
+        [Console]::OutputEncoding = $consoleEncoding
+      }
       if ($LASTEXITCODE -ne 0 -or -not $source) { Fail "mise did not say where it put $repo" }
       Copy-Tree $source $Dest
     } finally {
@@ -618,9 +627,16 @@
   $changed = (Add-ToUserPath $pathDirs) -or $changed
   if ($changed) { Send-EnvironmentChange }
 
-  # Lets PowerShell run the user's own profile, which Windows' default policy refuses.
-  if ((Get-ExecutionPolicy -Scope CurrentUser) -eq 'RemoteSigned') {
-    Say 'execution policy of the current user is RemoteSigned'
+  # Lets PowerShell run the user's own profile, which Windows' default policy
+  # refuses. The first scope -List names with a policy decides; Process is
+  # left out, since it lasts only as long as this PowerShell.
+  $decider = Get-ExecutionPolicy -List |
+    Where-Object { "$($_.Scope)" -ne 'Process' -and "$($_.ExecutionPolicy)" -ne 'Undefined' } |
+    Select-Object -First 1
+  if ($decider -and "$($decider.Scope)" -in 'MachinePolicy', 'UserPolicy') {
+    Say "Group Policy sets the execution policy to $($decider.ExecutionPolicy) ($($decider.Scope)), leaving it"
+  } elseif ($decider -and "$($decider.ExecutionPolicy)" -in 'RemoteSigned', 'Unrestricted', 'Bypass') {
+    Say "execution policy is $($decider.ExecutionPolicy) ($($decider.Scope)), which runs the profile"
   } else {
     try {
       Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force

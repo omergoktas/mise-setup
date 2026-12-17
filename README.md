@@ -16,13 +16,13 @@ Installs [mise](https://mise.jdx.dev) on a computer or in a GitHub Actions job, 
 
 ```yaml
 steps:
-  - uses: omergoktas/mise-setup@v2.0.0
+  - uses: omergoktas/mise-setup@v2.0.1
     with: { version: '2026.12.2' }
 
   - run: mise run build
 ```
 
-Pin a release, never `master`. For the strictest pin, name the release's full commit with its tag as a comment, `omergoktas/mise-setup@<commit> # v2.0.0`.
+Pin a release, never `master`. For the strictest pin, name the release's full commit with its tag as a comment, `omergoktas/mise-setup@<commit> # v2.0.1`.
 
 | Input | Default | What it does |
 | --- | --- | --- |

@@ -120,15 +120,16 @@ shasum_cmd() {
 # Runs curl with the arguments given and tries again up to three more times
 # after any error, 1, 2 and 4 seconds apart, since GitHub now and then answers
 # with a passing error, such as status 618. A connection that takes longer
-# than 30 seconds to open counts as such an error, so a stalled one is tried
-# again instead of holding the setup up. A curl older than 7.71 lacks
-# --retry-all-errors, and its --retry covers network errors and statuses 408,
-# 429 and 5xx alone.
+# than 30 seconds to open, and a transfer that receives nothing for 30
+# seconds, count as such an error, so a stalled one is tried again instead of
+# holding the setup up. A curl older than 7.71 lacks --retry-all-errors, and
+# its --retry covers network errors, timeouts and statuses 408, 429 and 5xx
+# alone.
 fetch() {
   if curl --retry-all-errors --version >/dev/null 2>&1; then
-    curl --connect-timeout 30 --retry 3 --retry-all-errors "$@"
+    curl --connect-timeout 30 --speed-limit 1 --speed-time 30 --retry 3 --retry-all-errors "$@"
   else
-    curl --connect-timeout 30 --retry 3 "$@"
+    curl --connect-timeout 30 --speed-limit 1 --speed-time 30 --retry 3 "$@"
   fi
 }
 
@@ -161,6 +162,13 @@ version_newer() {
 age_seconds() {
   number="${1%?}"
   case "$number" in '' | *[!0-9]*) return 1 ;; esac
+  # Shell arithmetic reads a number with a leading 0 as octal.
+  while :; do
+    case "$number" in
+    0?*) number="${number#0}" ;;
+    *) break ;;
+    esac
+  done
   case "$1" in
   *s) echo "$number" ;;
   *m) echo $((number * 60)) ;;
@@ -188,10 +196,11 @@ resolve_version() {
   seconds="$(age_seconds "$age")" ||
     fail "not a minimum release age: $age (write a whole number with s, m, h, d or w, such as 24h)"
   cutoff=$(($(date +%s) - seconds))
-  index="$(fetch -fsSL https://mise.jdx.dev/releases.tsv)" ||
+  # A file, since curl clears a file's partial data before it tries again.
+  fetch -fsSL -o "$work/releases.tsv" https://mise.jdx.dev/releases.tsv ||
     fail "could not download mise's list of releases, https://mise.jdx.dev/releases.tsv"
   newest=""
-  while read -r tag time; do
+  while read -r tag time || [ -n "$tag" ]; do
     [ -n "$tag" ] || continue
     version="${tag#v}"
     if [ "$version" = "$tag" ] || ! is_version "$version"; then
@@ -201,9 +210,7 @@ resolve_version() {
     if [ "$time" -le "$cutoff" ] && { [ -z "$newest" ] || version_newer "$version" "$newest"; }; then
       newest="$version"
     fi
-  done <<EOF
-$index
-EOF
+  done <"$work/releases.tsv"
   [ -n "$newest" ] || fail "no mise release is $age old yet; set $(option MISE_VERSION), or a shorter $(option MISE_SETUP_MINIMUM_RELEASE_AGE)"
   say "mise $newest is the newest release that is at least $age old" >&2
   echo "$newest"
@@ -239,6 +246,8 @@ listed_checksum() {
 # image, and from the plain binary elsewhere. mise's .tar.zst is smaller still,
 # but its zstd is missing from most Linux images.
 install_mise() {
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
   version="$(resolve_version)"
   os="$(get_os)"
   arch="$(get_arch)"
@@ -246,10 +255,14 @@ install_mise() {
   existing="$(installed_version "$install_path")"
   if [ -n "$existing" ] && [ "$existing" = "$version" ]; then
     say "mise $version is already installed in $install_path"
+    rm -rf "$work"
+    trap - EXIT
     return 0
   fi
   if [ -z "${MISE_VERSION:-}" ] && is_version "$existing" && version_newer "$existing" "$version"; then
     say "mise $existing in $install_path is newer than $version, keeping it"
+    rm -rf "$work"
+    trap - EXIT
     return 0
   fi
 
@@ -258,8 +271,6 @@ install_mise() {
     asset="$asset.tar.gz"
   fi
   base="https://github.com/jdx/mise/releases/download/v${version}"
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
 
   say "downloading $asset"
   fetch -fsSL -o "$work/SHASUMS256.txt" "$base/SHASUMS256.txt" ||
@@ -743,9 +754,10 @@ setup_windows() {
   fi
   say "running setup.ps1 from https://github.com/omergoktas/mise-setup"
   # Downloads it as fetch() does, trying again up to three more times, 1, 2
-  # and 4 seconds apart, and runs it once it has it.
+  # and 4 seconds apart, and runs it once it has it. TLS 1.2 (3072) goes on
+  # first, since Windows PowerShell 5.1 leaves it off on older systems.
   exec "$powershell" -NoProfile -ExecutionPolicy Bypass -Command \
-    'for ($i = 1; ; $i++) { try { $s = irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1; break } catch { if ($i -ge 4) { throw }; Start-Sleep (1 -shl ($i - 1)) } }; $s | iex'
+    '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; for ($i = 1; ; $i++) { try { $s = irm https://raw.githubusercontent.com/omergoktas/mise-setup/master/setup.ps1 -TimeoutSec 30; break } catch { if ($i -ge 4) { throw }; Start-Sleep (1 -shl ($i - 1)) } }; $s | iex'
 }
 
 # The whole setup, called on the script's last line alone, so a download that
